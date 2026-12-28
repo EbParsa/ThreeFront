@@ -82,7 +82,7 @@ export class WinCheckExecution implements Execution {
     if (this.mg === null) throw new Error("Not initialized");
     const sorted = this.mg
       .players()
-      .sort((a, b) => b.numTilesOwned() - a.numTilesOwned());
+      .sort((a, b) => b.areaUnitsOwned() - a.areaUnitsOwned());
     if (sorted.length === 0) {
       return;
     }
@@ -126,7 +126,7 @@ export class WinCheckExecution implements Execution {
     if (max === undefined) {
       return;
     }
-    if (this.hasWon(max.numTilesOwned())) {
+    if (this.hasWon(max.areaUnitsOwned())) {
       this.mg.setWinner(max, this.mg.stats().stats());
       console.log(`${max.name()} has won the game`);
       this.active = false;
@@ -135,7 +135,7 @@ export class WinCheckExecution implements Execution {
 
   // Hold more than the required share of non-fallout land, or outlast the
   // lobby timer / hard limit.
-  private hasWon(tilesOwned: number): boolean {
+  private hasWon(areaUnitsOwned: number): boolean {
     if (this.mg === null) throw new Error("Not initialized");
     const timeElapsed = this.mg.elapsedGameSeconds();
     // null (host lobby, timer off) means no timer, same as undefined.
@@ -150,13 +150,12 @@ export class WinCheckExecution implements Execution {
     if (timeElapsed >= WinCheckExecution.HARD_TIME_LIMIT_SECONDS) {
       return true;
     }
-    const numTilesWithoutFallout =
-      this.mg.numLandTiles() - this.mg.numTilesWithFallout();
-    // Cross-multiplied: the threshold is in whole tenths of a percent, so
-    // this is exact integer math.
+    const totalAreaWithoutFallout =
+      this.mg.totalWeightedLandUnits() - this.mg.falloutWeightedLandUnits();
+    // Cross-multiplied: exact integer math using latitude-weighted area units.
     return (
-      tilesOwned * 1000 >
-      numTilesWithoutFallout *
+      areaUnitsOwned * 1000 >
+      totalAreaWithoutFallout *
         this.mg.config().percentageTilesOwnedToWinTenths(timeElapsed)
     );
   }
@@ -193,7 +192,7 @@ export class WinCheckExecution implements Execution {
       if (team === null) continue;
       teamToTiles.set(
         team,
-        (teamToTiles.get(team) ?? 0) + player.numTilesOwned(),
+        (teamToTiles.get(team) ?? 0) + player.areaUnitsOwned(),
       );
     }
     const sorted = Array.from(teamToTiles.entries()).sort(

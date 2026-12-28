@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildLatitudeWeights,
+  buildLatitudeWeightUnits,
   computeWeightedLandArea,
+  LAT_WEIGHT_SCALE,
   MIN_LAT_WEIGHT,
 } from "@openfront/engine-lib/game/LatitudeWeights";
 import { GameMapImpl } from "@openfront/engine-lib/game/GameMapImpl";
@@ -45,5 +47,28 @@ describe("Deterministic latitude weights", () => {
     const area = computeWeightedLandArea(terrain, W, H, weights);
     expect(area).toBeLessThan(W * H);
     expect(area).toBeGreaterThan(W * H * 0.55);
+  });
+
+  it("tracks exact integer weighted area units across terrain edits and fallout", () => {
+    const W = 8;
+    const H = 64;
+    const terrain = new Uint8Array(W * H).fill(LAND_BIT | 1);
+    const gm = new GameMapImpl(W, H, terrain, W * H, true, true);
+    const units = buildLatitudeWeightUnits(H);
+    const eqTile = gm.ref(0, 32);
+    const polarTile = gm.ref(0, 0);
+
+    expect(gm.latWeightUnits(eqTile)).toBe(units[32]);
+    expect(gm.latWeightUnits(polarTile)).toBe(Math.round(MIN_LAT_WEIGHT * LAT_WEIGHT_SCALE));
+    expect(gm.latWeightUnits(eqTile)).toBeGreaterThan(gm.latWeightUnits(polarTile) * 15);
+
+    const startTotal = gm.totalWeightedLandUnits();
+    gm.setWater(eqTile);
+    expect(gm.totalWeightedLandUnits()).toBe(startTotal - units[32]);
+
+    gm.setFallout(polarTile, true);
+    expect(gm.falloutWeightedLandUnits()).toBe(units[0]);
+    gm.setFallout(polarTile, false);
+    expect(gm.falloutWeightedLandUnits()).toBe(0);
   });
 });

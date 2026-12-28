@@ -1124,16 +1124,19 @@ export class GameImpl implements Game {
     if (this.isImpassable(tile)) {
       throw Error(`cannot conquer impassable terrain`);
     }
+    const wUnits = this._map.latWeightUnits(tile);
     const previousOwner = this.owner(tile) as TerraNullius | PlayerImpl;
     if (previousOwner.isPlayer()) {
       previousOwner._lastTileChange = this._ticks;
       previousOwner._tileChangeVersion++;
       previousOwner._tiles.delete(tile);
+      previousOwner._weightedAreaUnits -= wUnits;
       previousOwner._borderTiles.delete(tile);
     }
     this._territoryVersion++;
     this._map.setOwnerID(tile, owner.smallID());
     owner._tiles.add(tile);
+    owner._weightedAreaUnits += wUnits;
     owner._lastTileChange = this._ticks;
     owner._tileChangeVersion++;
     this.updateBorders(tile);
@@ -1153,6 +1156,7 @@ export class GameImpl implements Game {
     previousOwner._lastTileChange = this._ticks;
     previousOwner._tileChangeVersion++;
     previousOwner._tiles.delete(tile);
+    previousOwner._weightedAreaUnits -= this._map.latWeightUnits(tile);
     previousOwner._borderTiles.delete(tile);
 
     this._territoryVersion++;
@@ -1616,6 +1620,15 @@ export class GameImpl implements Game {
   }
   latWeight(ref: TileRef): number {
     return this._map.latWeight(ref);
+  }
+  latWeightUnits(ref: TileRef): number {
+    return this._map.latWeightUnits(ref);
+  }
+  totalWeightedLandUnits(): number {
+    return this._map.totalWeightedLandUnits();
+  }
+  falloutWeightedLandUnits(): number {
+    return this._map.falloutWeightedLandUnits();
   }
   waterVersion(): number {
     return this._map.waterVersion();

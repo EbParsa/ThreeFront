@@ -15,6 +15,9 @@ export interface GameMap {
   // THREEFRONT: horizontal antimeridian wrap + deterministic latitude area weight
   wrapX(): boolean;
   latWeight(ref: TileRef): number;
+  latWeightUnits(ref: TileRef): number;
+  totalWeightedLandUnits(): number;
+  falloutWeightedLandUnits(): number;
 
   isValidCoord(x: number, y: number): boolean;
   // Terrain getters

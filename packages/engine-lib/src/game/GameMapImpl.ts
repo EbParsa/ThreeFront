@@ -8,7 +8,11 @@ import {
   zInt,
   zTiles,
 } from "../snapshot/SnapshotType";
-import { buildLatitudeWeights } from "./LatitudeWeights";
+import {
+  buildLatitudeWeights,
+  buildLatitudeWeightUnits,
+  LAT_WEIGHT_SCALE,
+} from "./LatitudeWeights";
 import { TileSet } from "./TileSet";
 
 export class GameMapImpl implements GameMap {
@@ -25,6 +29,9 @@ export class GameMapImpl implements GameMap {
   // THREEFRONT: optional horizontal antimeridian wrap + deterministic cos(lat) weights
   private readonly wrapX_: boolean;
   private readonly latWeights_: Float32Array | null;
+  private readonly latWeightUnits_: Uint16Array | null;
+  private totalWeightedLandUnits_ = 0;
+  private falloutWeightedLandUnits_ = 0;
 
   // Row-start ref per y, so ref(x, y) avoids a multiply. x/y are derived from
   // a ref arithmetically (ref % width, ref / width) rather than via per-tile
@@ -67,12 +74,34 @@ export class GameMapImpl implements GameMap {
     this.height_ = height;
     this.wrapX_ = wrapX;
     this.latWeights_ = useLatWeights ? buildLatitudeWeights(height) : null;
+    this.latWeightUnits_ = useLatWeights ? buildLatitudeWeightUnits(height) : null;
     this.terrain = terrainData;
     this.state = new Uint16Array(width * height);
     this.yToRef = new Int32Array(height);
     for (let y = 0; y < height; y++) {
       this.yToRef[y] = y * width;
     }
+    this.totalWeightedLandUnits_ = this.computeTotalWeightedLandUnits();
+  }
+  private computeTotalWeightedLandUnits(): number {
+    if (this.latWeightUnits_ === null) {
+      return this.numLandTiles_ * LAT_WEIGHT_SCALE;
+    }
+    const landBit = 1 << GameMapImpl.IS_LAND_BIT;
+    let total = 0;
+    for (let y = 0, i = 0; y < this.height_; y++) {
+      const wu = this.latWeightUnits_[y];
+      for (let x = 0; x < this.width_; x++, i++) {
+        const b = this.terrain[i];
+        if (
+          (b & landBit) !== 0 &&
+          (b & GameMapImpl.MAGNITUDE_MASK) !== GameMapImpl.IMPASSABLE_MAGNITUDE
+        ) {
+          total += wu;
+        }
+      }
+    }
+    return total;
   }
   wrapX(): boolean {
     return this.wrapX_;
@@ -80,6 +109,16 @@ export class GameMapImpl implements GameMap {
   latWeight(ref: TileRef): number {
     if (this.latWeights_ === null) return 1;
     return this.latWeights_[(ref / this.width_) | 0];
+  }
+  latWeightUnits(ref: TileRef): number {
+    if (this.latWeightUnits_ === null) return LAT_WEIGHT_SCALE;
+    return this.latWeightUnits_[(ref / this.width_) | 0];
+  }
+  totalWeightedLandUnits(): number {
+    return this.totalWeightedLandUnits_;
+  }
+  falloutWeightedLandUnits(): number {
+    return this.falloutWeightedLandUnits_;
   }
   numTilesWithFallout(): number {
     return this._numTilesWithFallout;
@@ -244,6 +283,7 @@ export class GameMapImpl implements GameMap {
     this.waterVersion_++;
     this.terrain[ref] = 0; // Lake water: no land, no ocean, no shoreline, magnitude 0
     this.numLandTiles_--;
+    this.totalWeightedLandUnits_ -= this.latWeightUnits(ref);
   }
 
   setShorelineBit(ref: TileRef): void {
@@ -279,7 +319,11 @@ export class GameMapImpl implements GameMap {
     const passable = (b: number) =>
       (b & landBit) !== 0 &&
       (b & GameMapImpl.MAGNITUDE_MASK) !== GameMapImpl.IMPASSABLE_MAGNITUDE;
-    this.numLandTiles_ += Number(passable(value)) - Number(passable(old));
+    const delta = Number(passable(value)) - Number(passable(old));
+    this.numLandTiles_ += delta;
+    if (delta !== 0) {
+      this.totalWeightedLandUnits_ += delta * this.latWeightUnits(ref);
+    }
   }
 
   // State getters and setters (mutable)
@@ -310,11 +354,13 @@ export class GameMapImpl implements GameMap {
     if (value) {
       if (!existingFallout) {
         this._numTilesWithFallout++;
+        this.falloutWeightedLandUnits_ += this.latWeightUnits(ref);
         this.state[ref] |= 1 << GameMapImpl.FALLOUT_BIT;
       }
     } else {
       if (existingFallout) {
         this._numTilesWithFallout--;
+        this.falloutWeightedLandUnits_ -= this.latWeightUnits(ref);
         this.state[ref] &= ~(1 << GameMapImpl.FALLOUT_BIT);
       }
     }
@@ -674,9 +720,11 @@ export class GameMapImpl implements GameMap {
     const newFallout = this.hasFallout(tile);
     if (existingFallout && !newFallout) {
       this._numTilesWithFallout--;
+      this.falloutWeightedLandUnits_ -= this.latWeightUnits(tile);
     }
     if (!existingFallout && newFallout) {
       this._numTilesWithFallout++;
+      this.falloutWeightedLandUnits_ += this.latWeightUnits(tile);
     }
 
     // Update terrain if the packed value includes a terrain byte that differs
@@ -809,6 +857,10 @@ export class GameMapImpl implements GameMap {
     this.numLandTiles_ = s.numLandTiles;
     this.waterVersion_ = s.waterVersion;
     this._numTilesWithFallout = s.numTilesWithFallout;
+    this.totalWeightedLandUnits_ = this.computeTotalWeightedLandUnits();
+    let falloutUnits = 0;
+    for (const ref of s.fallout) falloutUnits += this.latWeightUnits(ref);
+    this.falloutWeightedLandUnits_ = falloutUnits;
   }
 }
 

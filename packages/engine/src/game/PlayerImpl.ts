@@ -182,6 +182,8 @@ export class PlayerImpl implements Player {
     { version: number; owned: number }
   >();
   public _tiles = new TileSet();
+  // THREEFRONT: exact integer sum of latWeightUnits across owned tiles
+  public _weightedAreaUnits = 0;
 
   public pastOutgoingAllianceRequests: AllianceRequest[] = [];
   private _expiredAlliances: Alliance[] = [];
@@ -603,6 +605,10 @@ export class PlayerImpl implements Player {
 
   numTilesOwned(): number {
     return this._tiles.size;
+  }
+
+  areaUnitsOwned(): number {
+    return this._weightedAreaUnits;
   }
 
   tiles(): ReadonlyTileSet {
@@ -2109,6 +2115,11 @@ export class PlayerImpl implements Player {
       });
     }
     this._tiles = new TileSet(s.tiles);
+    let areaUnits = 0;
+    this._tiles.forEach((tile) => {
+      areaUnits += r.game.latWeightUnits(tile);
+    });
+    this._weightedAreaUnits = areaUnits;
     this._borderTiles = new TileSet(s.borderTiles);
     this._units = s.units.map((u) => r.unit(u));
     this._myUnitsVersion = s.unitsVersion;

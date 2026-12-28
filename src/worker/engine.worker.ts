@@ -124,6 +124,7 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
     hasSpawned: pu.hasSpawned ?? existing?.hasSpawned ?? false,
     color: existing?.color ?? colorForSmallID(smallID, isSelf),
     tilesOwned: pu.tilesOwned ?? existing?.tilesOwned ?? 0,
+    areaUnitsOwned: existing?.areaUnitsOwned ?? 0,
     troops: pu.troops ?? existing?.troops ?? 0,
     gold: pu.gold !== undefined ? Number(pu.gold) : (existing?.gold ?? 0),
     labelX: existing?.labelX ?? null,
@@ -208,8 +209,17 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
   const important = Boolean(playerUpdates?.length || winUpdates?.length || gu.tick === 0);
   if (important || gu.tick - lastHudPushTick >= 2) {
     lastHudPushTick = gu.tick;
+    if (runner) {
+      for (const ep of runner.game.players()) {
+        const s = playerMap.get(ep.id());
+        if (s) s.areaUnitsOwned = ep.areaUnitsOwned();
+      }
+    }
     const all = Array.from(playerMap.values());
     const selfPlayer = all.find((p) => p.isSelf) ?? null;
+    const totalLandAreaUnits = runner
+      ? Math.max(1, runner.game.totalWeightedLandUnits() - runner.game.falloutWeightedLandUnits())
+      : totalLandTiles * 10000;
     post({
       type: "hud_update",
       hud: {
@@ -217,10 +227,11 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         inSpawnPhase: runner ? runner.game.inSpawnPhase() : false,
         paused,
         totalLandTiles,
+        totalLandAreaUnits,
         self: selfPlayer ? { ...selfPlayer } : null,
         players: all
           .filter((p) => p.isAlive || p.isSelf)
-          .sort((a, b) => b.tilesOwned - a.tilesOwned)
+          .sort((a, b) => b.areaUnitsOwned - a.areaUnitsOwned)
           .map((p) => ({ ...p })),
         winner: winnerInfo,
       },

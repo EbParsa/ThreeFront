@@ -26,6 +26,8 @@ export interface PlayerSummary {
   hasSpawned: boolean;
   color: string; // #rrggbb
   tilesOwned: number;
+  /** Exact integer latitude-weighted surface area units (1/10000 equatorial tile). */
+  areaUnitsOwned: number;
   troops: number;
   gold: number;
   // Normalized equirectangular label position [0..1, 0..1]
@@ -38,6 +40,7 @@ export interface HudSnapshot {
   inSpawnPhase: boolean;
   paused: boolean;
   totalLandTiles: number;
+  totalLandAreaUnits: number;
   self: PlayerSummary | null;
   players: PlayerSummary[];
   winner: { name: string; isSelf: boolean } | null;

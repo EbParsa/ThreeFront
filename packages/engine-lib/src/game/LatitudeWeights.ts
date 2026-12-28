@@ -3,6 +3,7 @@
 // produce zero troop loss or infinite instant capture speed.
 
 export const MIN_LAT_WEIGHT = 0.05;
+export const LAT_WEIGHT_SCALE = 10000;
 
 export function buildLatitudeWeights(height: number): Float32Array {
   if (!Number.isInteger(height) || height <= 0) {
@@ -13,9 +14,26 @@ export function buildLatitudeWeights(height: number): Float32Array {
     const lat = Math.PI * 0.5 - ((y + 0.5) / height) * Math.PI;
     // Quantize to 1e-4 for cross-platform determinism
     const raw = Math.max(MIN_LAT_WEIGHT, Math.cos(lat));
-    weights[y] = Math.round(raw * 10000) / 10000;
+    weights[y] = Math.round(raw * LAT_WEIGHT_SCALE) / LAT_WEIGHT_SCALE;
   }
   return weights;
+}
+
+/**
+ * Exact integer-quantized latitude weights (units of 1/LAT_WEIGHT_SCALE).
+ * Eliminates floating-point accumulation drift on conquer/relinquish.
+ */
+export function buildLatitudeWeightUnits(height: number): Uint16Array {
+  if (!Number.isInteger(height) || height <= 0) {
+    throw new Error(`Invalid map height for latitude weight units: ${height}`);
+  }
+  const units = new Uint16Array(height);
+  for (let y = 0; y < height; y++) {
+    const lat = Math.PI * 0.5 - ((y + 0.5) / height) * Math.PI;
+    const raw = Math.max(MIN_LAT_WEIGHT, Math.cos(lat));
+    units[y] = Math.round(raw * LAT_WEIGHT_SCALE);
+  }
+  return units;
 }
 
 /**

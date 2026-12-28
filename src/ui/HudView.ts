@@ -292,7 +292,7 @@ export class HudView {
     if (self) {
       this.troopsEl.textContent = fmtNum(self.troops);
       this.goldEl.textContent = fmtNum(self.gold);
-      const pct = hud.totalLandTiles > 0 ? (self.tilesOwned / hud.totalLandTiles) * 100 : 0;
+      const pct = hud.totalLandAreaUnits > 0 ? (self.areaUnitsOwned / hud.totalLandAreaUnits) * 100 : 0;
       this.landEl.textContent = `${pct.toFixed(1)}%`;
     }
 
@@ -309,7 +309,7 @@ export class HudView {
       name.textContent = p.displayName;
       const pctEl = document.createElement("span");
       pctEl.className = "lb-pct";
-      const pct = hud.totalLandTiles > 0 ? (p.tilesOwned / hud.totalLandTiles) * 100 : 0;
+      const pct = hud.totalLandAreaUnits > 0 ? (p.areaUnitsOwned / hud.totalLandAreaUnits) * 100 : 0;
       pctEl.textContent = `${pct.toFixed(1)}%`;
       row.append(dot, name, pctEl);
       this.lbListEl.appendChild(row);

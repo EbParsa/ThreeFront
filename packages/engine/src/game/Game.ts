@@ -378,6 +378,8 @@ export interface Player extends PlayerLike {
   tiles(): ReadonlyTileSet;
   borderTiles(): ReadonlyTileSet;
   numTilesOwned(): number;
+  // THREEFRONT: exact integer latitude-weighted area units & equatorial-tile area
+  areaUnitsOwned(): number;
   conquer(tile: TileRef): void;
   relinquish(tile: TileRef): void;
 
