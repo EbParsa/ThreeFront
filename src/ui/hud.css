@@ -410,6 +410,107 @@ body,
   color: var(--accent);
 }
 
+.bottom-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.build-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.build-btn {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+.build-btn:hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.5);
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.build-btn.is-active {
+  border-color: var(--accent);
+  background: rgba(14, 165, 233, 0.24);
+  color: #e0f2fe;
+}
+
+.build-btn.is-unaffordable {
+  opacity: 0.48;
+}
+
+.build-cost {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: #fbbf24;
+}
+
+.build-key {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+/* Hybrid unit SVG markers (zoomed out) */
+.unit-marker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 5px;
+  background: rgba(4, 7, 15, 0.72);
+  border: 1px solid var(--unit-color, #fff);
+  color: var(--unit-color, #fff);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.unit-marker.is-self {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--unit-color, #38bdf8) 65%, transparent);
+}
+
+.unit-marker.is-building {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
+.unit-marker.unit-TradeShip {
+  padding: 1px;
+  border-radius: 99px;
+  background: rgba(4, 7, 15, 0.55);
+}
+
+.unit-badge {
+  font-size: 9px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+  line-height: 1;
+}
+
 .key-hints {
   font-size: 10px;
   color: rgba(148, 163, 184, 0.78);

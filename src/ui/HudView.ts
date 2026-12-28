@@ -1,4 +1,9 @@
-import type { DifficultyKey, HudSnapshot } from "../transport/GameTransport";
+import type {
+  BuildableKind,
+  BuildCosts,
+  DifficultyKey,
+  HudSnapshot,
+} from "../transport/GameTransport";
 import type { UserSettings } from "./SettingsStore";
 
 export interface HudCallbacks {
@@ -8,6 +13,7 @@ export interface HudCallbacks {
   onRatioChange: (ratio: number) => void;
   onToggleClouds: () => void;
   onToggleDayNight: () => void;
+  onSelectBuild: (kind: BuildableKind | null) => void;
 }
 
 function fmtNum(n: number): string {
@@ -41,6 +47,8 @@ export class HudView {
   private lbVisible = true;
   private ratioSlider!: HTMLInputElement;
   private ratioValEl!: HTMLSpanElement;
+  private buildButtons!: Record<BuildableKind, HTMLButtonElement>;
+  private activeBuild: BuildableKind | null = null;
   private cloudSource: "live" | "static" | "loading" = "loading";
 
   constructor(root: HTMLElement, initialSettings: UserSettings, callbacks: HudCallbacks) {
@@ -201,8 +209,11 @@ export class HudView {
 
     this.topRight.append(toggles, lbPanel);
 
-    // Bottom attack ratio
+    // Bottom attack ratio + build bar
     this.bottomHud.className = "hud-bottom";
+    const controlsRow = document.createElement("div");
+    controlsRow.className = "bottom-controls";
+
     const ratioPanel = document.createElement("div");
     ratioPanel.className = "panel ratio-panel";
     const rLabel = document.createElement("span");
@@ -224,10 +235,33 @@ export class HudView {
     });
     ratioPanel.append(rLabel, this.ratioSlider, this.ratioValEl);
 
+    const buildBar = document.createElement("div");
+    buildBar.className = "panel build-bar";
+    const mkBuildBtn = (kind: BuildableKind, label: string, key: string): HTMLButtonElement => {
+      const b = document.createElement("button");
+      b.className = "build-btn";
+      b.innerHTML = `<span class="build-key">${key}</span><span>${label}</span><span class="build-cost">—</span>`;
+      b.addEventListener("click", () => {
+        const next = this.activeBuild === kind ? null : kind;
+        this.setActiveBuild(next);
+        this.callbacks.onSelectBuild(next);
+      });
+      return b;
+    };
+    this.buildButtons = {
+      City: mkBuildBtn("City", "City", "1"),
+      DefensePost: mkBuildBtn("DefensePost", "Defense", "2"),
+      Port: mkBuildBtn("Port", "Port", "3"),
+    };
+    buildBar.append(this.buildButtons.City, this.buildButtons.DefensePost, this.buildButtons.Port);
+
+    controlsRow.append(ratioPanel, buildBar);
+
     const hints = document.createElement("div");
     hints.className = "key-hints";
-    hints.textContent = "Left-click to attack/expand · Space: Pause · C: Clouds · L: Day/Night · R: Reset view";
-    this.bottomHud.append(ratioPanel, hints);
+    hints.textContent =
+      "Left-click: attack/upgrade · Right-click: boat · 1-3: build · Esc: cancel · Space: Pause · C: Clouds · L: Lighting · R: Reset";
+    this.bottomHud.append(controlsRow, hints);
 
     this.syncToggles(this.settings.showClouds, this.settings.showDayNight);
   }
@@ -283,6 +317,23 @@ export class HudView {
     this.syncToggles(this.settings.showClouds, this.settings.showDayNight);
   }
 
+  public setActiveBuild(kind: BuildableKind | null): void {
+    this.activeBuild = kind;
+    (["City", "DefensePost", "Port"] as BuildableKind[]).forEach((k) => {
+      this.buildButtons[k].classList.toggle("is-active", k === kind);
+    });
+  }
+
+  private updateBuildCosts(costs: BuildCosts, gold: number): void {
+    (["City", "DefensePost", "Port"] as BuildableKind[]).forEach((k) => {
+      const btn = this.buildButtons[k];
+      const costEl = btn.querySelector(".build-cost") as HTMLSpanElement;
+      const cost = costs[k];
+      costEl.textContent = fmtNum(cost);
+      btn.classList.toggle("is-unaffordable", gold < cost);
+    });
+  }
+
   public update(hud: HudSnapshot): void {
     this.spawnBanner.style.display = hud.inSpawnPhase && !hud.winner ? "block" : "none";
     this.pauseBtn.textContent = hud.paused ? "Resume" : "Pause";
@@ -294,6 +345,7 @@ export class HudView {
       this.goldEl.textContent = fmtNum(self.gold);
       const pct = hud.totalLandAreaUnits > 0 ? (self.areaUnitsOwned / hud.totalLandAreaUnits) * 100 : 0;
       this.landEl.textContent = `${pct.toFixed(1)}%`;
+      this.updateBuildCosts(hud.buildCosts, self.gold);
     }
 
     const top = hud.players.slice(0, 8);

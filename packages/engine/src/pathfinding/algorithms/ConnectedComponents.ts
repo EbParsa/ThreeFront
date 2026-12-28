@@ -24,6 +24,7 @@ export class ConnectedComponents {
   private readonly height: number;
   private readonly numTiles: number;
   private readonly lastRowStart: number;
+  private readonly wrapX: boolean;
   // Flood-fill work queue; exists only while initialize() runs — a
   // numTiles-sized Int32Array is ~8 MB per instance on large maps.
   private queue: Int32Array | null = null;
@@ -46,6 +47,7 @@ export class ConnectedComponents {
     this.height = map.height();
     this.numTiles = this.width * this.height;
     this.lastRowStart = (this.height - 1) * this.width;
+    this.wrapX = map.wrapX();
   }
 
   /** Labels and union-find state, for game snapshots. */
@@ -185,7 +187,9 @@ export class ConnectedComponents {
       if (tile >= this.width) r0 = this.rootAt(tile - this.width);
       if (tile < this.lastRowStart) r1 = this.rootAt(tile + this.width);
       if (x > 0) r2 = this.rootAt(tile - 1);
+      else if (this.wrapX) r2 = this.rootAt(tile + this.width - 1);
       if (x < this.width - 1) r3 = this.rootAt(tile + 1);
+      else if (this.wrapX) r3 = this.rootAt(tile - this.width + 1);
 
       // Canonical id: smallest non-zero root (deterministic)
       let canon = 0;
@@ -356,6 +360,16 @@ export class ConnectedComponents {
       const rowEnd = rowStart + this.width - 1;
       while (right < rowEnd && ids[right + 1] === 0) {
         right++;
+      }
+
+      // THREEFRONT: wrap across antimeridian seam when wrapX=true
+      if (this.wrapX) {
+        if (left === rowStart && ids[rowEnd] === 0) {
+          queue[tail++] = rowEnd;
+        }
+        if (right === rowEnd && ids[rowStart] === 0) {
+          queue[tail++] = rowStart;
+        }
       }
 
       // Fill the entire horizontal span and check above/below for new spans

@@ -48,6 +48,8 @@ export class EarthScene {
   public readonly globe: EarthGlobe;
 
   private readonly stars: THREE.Points;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly timer = new THREE.Timer();
   private sunAngle = 0.75;
   private frameCallback: ((dt: number) => void) | null = null;
@@ -100,6 +102,13 @@ export class EarthScene {
     this.stars = createStarfield();
     this.scene.add(this.stars);
 
+    // Subtle PBR lighting for close-up procedural 3D structures & ships
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.15);
+    this.scene.add(this.hemiLight);
+    this.sunLight = new THREE.DirectionalLight(0xfff7ed, 2.1);
+    this.sunLight.position.set(Math.cos(this.sunAngle) * 8, 2.0, Math.sin(this.sunAngle) * 8);
+    this.scene.add(this.sunLight);
+
     this.globe = new EarthGlobe(showClouds, showDayNight);
     this.scene.add(this.globe.group);
 
@@ -135,6 +144,7 @@ export class EarthScene {
       const dt = Math.min(this.timer.getDelta(), 0.1);
       // Gentle real-time terminator drift
       this.sunAngle += dt * 0.015;
+      this.sunLight.position.set(Math.cos(this.sunAngle) * 8, 2.0, Math.sin(this.sunAngle) * 8);
       this.globe.update(dt, this.sunAngle);
       this.controls.update();
       this.frameCallback?.(dt);

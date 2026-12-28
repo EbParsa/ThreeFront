@@ -5,6 +5,7 @@ import type {
   MatchConfig,
   PlayerIntent,
   TileDeltaUpdate,
+  UnitSummary,
 } from "./GameTransport";
 import type { WorkerInbound, WorkerOutbound } from "../worker/engine.worker";
 
@@ -19,6 +20,7 @@ export class LocalTransport implements GameTransport {
   private mapListeners = new Set<(info: MapReadyInfo) => void>();
   private tileListeners = new Set<(delta: TileDeltaUpdate) => void>();
   private hudListeners = new Set<(hud: HudSnapshot) => void>();
+  private unitsListeners = new Set<(units: UnitSummary[]) => void>();
   private errorListeners = new Set<(message: string) => void>();
 
   private ensureWorker(): Worker {
@@ -38,6 +40,9 @@ export class LocalTransport implements GameTransport {
           break;
         case "hud_update":
           for (const cb of this.hudListeners) cb(msg.hud);
+          break;
+        case "units_update":
+          for (const cb of this.unitsListeners) cb(msg.units);
           break;
         case "error":
           for (const cb of this.errorListeners) cb(msg.message);
@@ -86,6 +91,11 @@ export class LocalTransport implements GameTransport {
     return () => this.hudListeners.delete(cb);
   }
 
+  onUnitsUpdate(cb: (units: UnitSummary[]) => void): () => void {
+    this.unitsListeners.add(cb);
+    return () => this.unitsListeners.delete(cb);
+  }
+
   onError(cb: (message: string) => void): () => void {
     this.errorListeners.add(cb);
     return () => this.errorListeners.delete(cb);
@@ -101,6 +111,7 @@ export class LocalTransport implements GameTransport {
     this.mapListeners.clear();
     this.tileListeners.clear();
     this.hudListeners.clear();
+    this.unitsListeners.clear();
     this.errorListeners.clear();
   }
 }

@@ -44,8 +44,12 @@ export class MiniMapTransformer implements PathFinder<number> {
         const startY = this.map.y(upscaledPath[0]);
         let minDist = Infinity;
         for (const f of from) {
-          const dist =
-            Math.abs(this.map.x(f) - startX) + Math.abs(this.map.y(f) - startY);
+          let dx = Math.abs(this.map.x(f) - startX);
+          if (this.map.wrapX()) {
+            const w = this.map.width();
+            if (w - dx < dx) dx = w - dx;
+          }
+          const dist = dx + Math.abs(this.map.y(f) - startY);
           if (dist < minDist) {
             minDist = dist;
             srcRef = f;
@@ -75,16 +79,23 @@ export class MiniMapTransformer implements PathFinder<number> {
 
       smoothPath.push(main.ref(curX, curY));
 
-      const dx = nextX - curX;
+      const w = main.width();
+      const wrapX = main.wrapX();
+      let dx = nextX - curX;
+      if (wrapX) {
+        if (dx > w * 0.5) dx -= w;
+        else if (dx < -w * 0.5) dx += w;
+      }
       const dy = nextY - curY;
       const steps = Math.max(Math.abs(dx), Math.abs(dy));
 
       for (let step = 1; step < steps; step++) {
+        let ix = Math.round(curX + (dx * step) / steps);
+        if (wrapX) {
+          ix = ((ix % w) + w) % w;
+        }
         smoothPath.push(
-          main.ref(
-            Math.round(curX + (dx * step) / steps),
-            Math.round(curY + (dy * step) / steps),
-          ),
+          main.ref(ix, Math.round(curY + (dy * step) / steps)),
         );
       }
     }

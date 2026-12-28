@@ -4,7 +4,13 @@ import { EARTH_RADIUS } from "./renderer/EarthGlobe";
 import { GlobeInteraction } from "./renderer/GlobeInteraction";
 import { PlayerLabels } from "./renderer/PlayerLabels";
 import { TerritoryTexture } from "./renderer/TerritoryTexture";
-import type { GameTransport, HudSnapshot, PlayerSummary } from "./transport/GameTransport";
+import { UnitLayer } from "./renderer/UnitLayer";
+import type {
+  BuildableKind,
+  GameTransport,
+  HudSnapshot,
+  PlayerSummary,
+} from "./transport/GameTransport";
 import { LocalTransport } from "./transport/LocalTransport";
 import { HudView } from "./ui/HudView";
 import { loadSettings, saveSettings, type UserSettings } from "./ui/SettingsStore";
@@ -16,6 +22,9 @@ const hudRoot = document.getElementById("hud-root") as HTMLElement;
 let settings: UserSettings = loadSettings();
 const scene = new EarthScene(canvas, settings.showClouds, settings.showDayNight);
 const labels = new PlayerLabels(labelsLayer, EARTH_RADIUS);
+const unitLayer = new UnitLayer(labelsLayer);
+scene.globe.group.add(unitLayer.group);
+
 const transport: GameTransport = new LocalTransport();
 
 let territoryTex: TerritoryTexture | null = null;
@@ -23,6 +32,7 @@ let latestHud: HudSnapshot | null = null;
 let playerBySmallID = new Map<number, PlayerSummary>();
 let isPlaying = false;
 let autoSpinOnStart = true;
+let pendingBuild: BuildableKind | null = null;
 
 function terrainLabel(isLand: boolean, magnitude: number): string {
   if (!isLand) return "Ocean";
@@ -31,12 +41,19 @@ function terrainLabel(isLand: boolean, magnitude: number): string {
   return "Mountain";
 }
 
+function setBuildMode(kind: BuildableKind | null): void {
+  pendingBuild = kind;
+  hud.setActiveBuild(kind);
+  canvas.style.cursor = kind ? "crosshair" : "grab";
+}
+
 const hud = new HudView(hudRoot, settings, {
   onStartMatch: (next) => {
     settings = next;
     saveSettings(settings);
     autoSpinOnStart = false;
     isPlaying = true;
+    setBuildMode(null);
     hud.setMode("playing");
     void transport.start({
       username: settings.username,
@@ -54,6 +71,8 @@ const hud = new HudView(hudRoot, settings, {
     latestHud = null;
     playerBySmallID.clear();
     territoryTex?.clear();
+    unitLayer.clear();
+    setBuildMode(null);
     scene.globe.setHoverSmallID(0);
     autoSpinOnStart = true;
     hud.setMode("start");
@@ -74,9 +93,12 @@ const hud = new HudView(hudRoot, settings, {
     hud.syncToggles(settings.showClouds, settings.showDayNight);
     saveSettings(settings);
   },
+  onSelectBuild: (kind) => {
+    setBuildMode(kind);
+  },
 });
 
-// Update cloud source indicator once initial load resolves
+// Load clouds once using saved preference (live with static fallback)
 void scene.globe.initClouds(settings.liveClouds).then((src) => {
   hud.setCloudSource(src);
 });
@@ -85,6 +107,7 @@ transport.onMapReady((info) => {
   territoryTex?.dispose();
   territoryTex = new TerritoryTexture(info.width, info.height);
   scene.globe.bindTerritoryTexture(territoryTex);
+  unitLayer.setMapSize(info.width, info.height);
   interaction.setMapData(info.width, info.height, info.terrain);
 });
 
@@ -105,6 +128,10 @@ transport.onHudUpdate((snap) => {
   hud.update(snap);
 });
 
+transport.onUnitsUpdate((units) => {
+  unitLayer.syncUnits(units);
+});
+
 transport.onError((msg) => {
   hud.showError(msg);
 });
@@ -116,6 +143,24 @@ const interaction = new GlobeInteraction(
   {
     onClick: (hit, button) => {
       if (!isPlaying || !latestHud || latestHud.winner) return;
+
+      // Right-click cancels build mode or launches a Transport Ship across water
+      if (button === 2) {
+        if (pendingBuild) {
+          setBuildMode(null);
+          return;
+        }
+        if (latestHud.inSpawnPhase || !hit.isLand || !territoryTex) return;
+        const targetOwner = territoryTex.ownerAt(hit.tileRef);
+        if (latestHud.self && targetOwner === latestHud.self.smallID) return;
+        transport.sendIntent({
+          type: "boat_attack",
+          dst: hit.tileRef,
+          ratio: settings.attackRatio,
+        });
+        return;
+      }
+
       if (button !== 0) return;
 
       if (latestHud.inSpawnPhase) {
@@ -128,10 +173,37 @@ const interaction = new GlobeInteraction(
       }
 
       if (!hit.isLand || !territoryTex) return;
-      const targetOwner = territoryTex.ownerAt(hit.tileRef);
-      if (latestHud.self && targetOwner === latestHud.self.smallID) {
+
+      // Build mode: place City, Defense Post, or Port on owned land
+      if (pendingBuild) {
+        const owner = territoryTex.ownerAt(hit.tileRef);
+        if (!latestHud.self || owner !== latestHud.self.smallID) {
+          hud.showError("Build structures on your own territory.");
+          return;
+        }
+        transport.sendIntent({
+          type: "build_unit",
+          unit: pendingBuild,
+          tile: hit.tileRef,
+        });
+        setBuildMode(null);
         return;
       }
+
+      const targetOwner = territoryTex.ownerAt(hit.tileRef);
+      if (latestHud.self && targetOwner === latestHud.self.smallID) {
+        // Clicking near own City or Port upgrades it
+        const near = unitLayer.findOwnedUpgradableNear(hit.tileRef, 8);
+        if (near) {
+          transport.sendIntent({
+            type: "upgrade_structure",
+            unit: near.type,
+            unitId: near.id,
+          });
+        }
+        return;
+      }
+
       transport.sendIntent({
         type: "attack",
         targetSmallID: targetOwner === 0 ? null : targetOwner,
@@ -147,9 +219,30 @@ const interaction = new GlobeInteraction(
       const ownerID = territoryTex.ownerAt(hit.tileRef);
       scene.globe.setHoverSmallID(ownerID);
       const terrain = terrainLabel(hit.isLand, hit.magnitude);
+
+      if (pendingBuild && latestHud) {
+        const cost = latestHud.buildCosts[pendingBuild];
+        const isMine = latestHud.self && ownerID === latestHud.self.smallID;
+        const label = pendingBuild === "DefensePost" ? "Defense" : pendingBuild;
+        if (!hit.isLand || !isMine) {
+          hud.setTooltip(`Place ${label}`, "Need owned land", cx, cy);
+        } else {
+          hud.setTooltip(`Build ${label}`, `${Math.round(cost / 1000)}K gold`, cx, cy);
+        }
+        return;
+      }
+
       const owner = ownerID > 0 ? playerBySmallID.get(ownerID) : undefined;
+      if (owner?.isSelf && hit.isLand) {
+        const near = unitLayer.findOwnedUpgradableNear(hit.tileRef, 8);
+        if (near) {
+          hud.setTooltip(`Upgrade ${near.type} L${near.level + 1}`, terrain, cx, cy);
+          return;
+        }
+      }
+
       if (owner) {
-        hud.setTooltip(owner.displayName, terrain, cx, cy);
+        hud.setTooltip(owner.displayName, `${terrain} · R-click boat`, cx, cy);
       } else {
         hud.setTooltip(terrain, hit.isLand ? "Unclaimed" : null, cx, cy);
       }
@@ -157,6 +250,12 @@ const interaction = new GlobeInteraction(
     onKeyShortcut: (key) => {
       const k = key.toLowerCase();
       if (k === "r") scene.resetCamera();
+      if (k === "escape" && pendingBuild) setBuildMode(null);
+      if (isPlaying && latestHud && !latestHud.inSpawnPhase) {
+        if (k === "1") setBuildMode(pendingBuild === "City" ? null : "City");
+        if (k === "2") setBuildMode(pendingBuild === "DefensePost" ? null : "DefensePost");
+        if (k === "3") setBuildMode(pendingBuild === "Port" ? null : "Port");
+      }
       if (k === "c") {
         settings.showClouds = !settings.showClouds;
         scene.globe.setShowClouds(settings.showClouds);
@@ -179,12 +278,18 @@ const interaction = new GlobeInteraction(
 scene.onFrame((dt) => {
   if (autoSpinOnStart) {
     scene.globe.group.rotation.y += dt * 0.04;
-    // Keep camera raycast & labels synced with rotation
   }
   territoryTex?.flush();
   if (isPlaying && latestHud) {
     labels.update(
       latestHud.players,
+      scene.camera,
+      window.innerWidth,
+      window.innerHeight,
+      scene.globe.group.rotation.y,
+    );
+    unitLayer.update(
+      dt,
       scene.camera,
       window.innerWidth,
       window.innerHeight,
@@ -206,6 +311,7 @@ origStart?.addEventListener("click", () => {
 window.addEventListener("beforeunload", () => {
   interaction.dispose();
   labels.dispose();
+  unitLayer.dispose();
   territoryTex?.dispose();
   transport.dispose();
   scene.dispose();

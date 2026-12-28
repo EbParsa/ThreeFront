@@ -16,6 +16,8 @@ import { MapFiles, MapManifest } from "@openfront/engine-api/game/MapFiles";
 import { GameStartInfo, Intent } from "@openfront/engine-api/Schemas";
 import { createGameRunner, GameRunner } from "@openfront/engine/GameRunner";
 import type {
+  BuildableKind,
+  BuildCosts,
   DifficultyKey,
   HudSnapshot,
   MapReadyInfo,
@@ -23,6 +25,8 @@ import type {
   PlayerIntent,
   PlayerSummary,
   TileDeltaUpdate,
+  UnitKind,
+  UnitSummary,
 } from "../transport/GameTransport";
 
 // Deterministic distinct palette tuned for readability over realistic Earth textures
@@ -60,7 +64,24 @@ export type WorkerOutbound =
   | { type: "map_ready"; info: MapReadyInfo }
   | { type: "tile_update"; delta: TileDeltaUpdate }
   | { type: "hud_update"; hud: HudSnapshot }
+  | { type: "units_update"; units: UnitSummary[] }
   | { type: "error"; message: string };
+
+const VISIBLE_UNIT_TYPES: Partial<Record<UnitType, UnitKind>> = {
+  [UnitType.City]: "City",
+  [UnitType.DefensePost]: "DefensePost",
+  [UnitType.Port]: "Port",
+  [UnitType.TransportShip]: "TransportShip",
+  [UnitType.TradeShip]: "TradeShip",
+};
+
+function toEngineUnitType(kind: BuildableKind): UnitType {
+  switch (kind) {
+    case "City": return UnitType.City;
+    case "DefensePost": return UnitType.DefensePost;
+    case "Port": return UnitType.Port;
+  }
+}
 
 const TICK_MS = 100; // 10 ticks/sec — native OpenFront simulation cadence
 const SELF_CLIENT_ID = "local-human";
@@ -220,6 +241,18 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
     const totalLandAreaUnits = runner
       ? Math.max(1, runner.game.totalWeightedLandUnits() - runner.game.falloutWeightedLandUnits())
       : totalLandTiles * 10000;
+    let buildCosts: BuildCosts = { City: 125_000, DefensePost: 50_000, Port: 125_000 };
+    if (runner && selfPlayer) {
+      const ep = runner.game.players().find((p) => p.id() === selfPlayer.id);
+      if (ep) {
+        const cfg = runner.game.config();
+        buildCosts = {
+          City: Number(cfg.unitInfo(UnitType.City).cost(runner.game, ep)),
+          DefensePost: Number(cfg.unitInfo(UnitType.DefensePost).cost(runner.game, ep)),
+          Port: Number(cfg.unitInfo(UnitType.Port).cost(runner.game, ep)),
+        };
+      }
+    }
     post({
       type: "hud_update",
       hud: {
@@ -228,6 +261,7 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         paused,
         totalLandTiles,
         totalLandAreaUnits,
+        buildCosts,
         self: selfPlayer ? { ...selfPlayer } : null,
         players: all
           .filter((p) => p.isAlive || p.isSelf)
@@ -236,6 +270,31 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         winner: winnerInfo,
       },
     });
+  }
+
+  // Push compact unit snapshot every tick for smooth ship interpolation
+  if (runner) {
+    const outUnits: UnitSummary[] = [];
+    for (const u of runner.game.units()) {
+      if (!u.isActive()) continue;
+      const kind = VISIBLE_UNIT_TYPES[u.type()];
+      if (!kind) continue;
+      const owner = u.owner();
+      const summary = playerMap.get(owner.id());
+      outUnits.push({
+        id: u.id(),
+        type: kind,
+        ownerSmallID: owner.smallID(),
+        color: summary?.color ?? "#94a3b8",
+        isSelf: summary?.isSelf ?? false,
+        tile: u.tile(),
+        lastTile: u.lastTile(),
+        level: u.level(),
+        underConstruction: u.isUnderConstruction(),
+        troops: u.troops(),
+      });
+    }
+    post({ type: "units_update", units: outUnits });
   }
 }
 
@@ -291,17 +350,13 @@ async function startMatch(config: MatchConfig, baseUrl: string): Promise<void> {
     [terrainCopy.buffer],
   );
 
-  // v1 core conquest scope: disable advanced units & diplomacy cleanly via config
+  // Phase 2 scope: enable City, DefensePost, Port, TransportShip & TradeShip.
+  // Keep nukes, SAMs, warships, factories, trains & alliances disabled for later phases.
   const disabledUnits: UnitType[] = [
-    UnitType.City,
-    UnitType.DefensePost,
     UnitType.Factory,
-    UnitType.Port,
     UnitType.MissileSilo,
     UnitType.SAMLauncher,
     UnitType.Warship,
-    UnitType.TradeShip,
-    UnitType.TransportShip,
     UnitType.AtomBomb,
     UnitType.HydrogenBomb,
     UnitType.MIRV,
@@ -416,6 +471,37 @@ function enqueueIntent(intent: PlayerIntent): void {
       type: "cancel_attack",
       clientID: SELF_CLIENT_ID,
       attackID: targetID,
+    });
+    return;
+  }
+  if (intent.type === "build_unit") {
+    pendingIntents.push({
+      type: "build_unit",
+      clientID: SELF_CLIENT_ID,
+      unit: toEngineUnitType(intent.unit),
+      tile: intent.tile,
+    });
+    return;
+  }
+  if (intent.type === "upgrade_structure") {
+    pendingIntents.push({
+      type: "upgrade_structure",
+      clientID: SELF_CLIENT_ID,
+      unit: toEngineUnitType(intent.unit),
+      unitId: intent.unitId,
+      amount: 1,
+    });
+    return;
+  }
+  if (intent.type === "boat_attack") {
+    const selfPlayer = Array.from(playerMap.values()).find((p) => p.isSelf);
+    if (!selfPlayer) return;
+    const troops = Math.max(1, Math.floor(selfPlayer.troops * Math.max(0.01, Math.min(1, intent.ratio))));
+    pendingIntents.push({
+      type: "boat",
+      clientID: SELF_CLIENT_ID,
+      dst: intent.dst,
+      troops,
     });
   }
 }

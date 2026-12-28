@@ -30,6 +30,7 @@ export class AStarWater implements PathFinder<number> {
   private readonly terrain: Uint8Array;
   private readonly width: number;
   private readonly numNodes: number;
+  private readonly wrapX: boolean;
   private readonly heuristicWeight: number;
   private readonly maxIterations: number;
 
@@ -37,6 +38,7 @@ export class AStarWater implements PathFinder<number> {
     this.terrain = (map as any).terrain as Uint8Array;
     this.width = map.width();
     this.numNodes = map.width() * map.height();
+    this.wrapX = map.wrapX();
     this.heuristicWeight = config?.heuristicWeight ?? 5;
     this.maxIterations = config?.maxIterations ?? 1_000_000;
 
@@ -59,6 +61,17 @@ export class AStarWater implements PathFinder<number> {
     const stamp = this.stamp;
     const width = this.width;
     const numNodes = this.numNodes;
+    const wrapX = this.wrapX;
+    const halfW = width * 0.5;
+    const dxSigned = (fromX: number, toX: number): number => {
+      let d = toX - fromX;
+      if (wrapX) {
+        if (d > halfW) d -= width;
+        else if (d < -halfW) d += width;
+      }
+      return d;
+    };
+    const dxAbs = (a: number, b: number): number => Math.abs(dxSigned(a, b));
     const terrain = this.terrain;
     const closedStamp = this.closedStamp;
     const gScoreStamp = this.gScoreStamp;
@@ -78,14 +91,14 @@ export class AStarWater implements PathFinder<number> {
     const s0 = starts[0];
     const startX = s0 % width;
     const startY = (s0 / width) | 0;
-    const dxGoal = goalX - startX;
+    const dxGoal = dxSigned(startX, goalX);
     const dyGoal = goalY - startY;
     // Normalization factor to keep tie-breaker small (< COST_SCALE)
     const crossNorm = Math.max(1, Math.abs(dxGoal) + Math.abs(dyGoal));
 
     // Cross-product tie-breaker: measures deviation from start-goal line
     const crossTieBreaker = (nx: number, ny: number): number => {
-      const dxN = nx - goalX;
+      const dxN = dxSigned(goalX, nx);
       const dyN = ny - goalY;
       const cross = Math.abs(dxGoal * dyN - dyGoal * dxN);
       return Math.floor((cross * (COST_SCALE - 1)) / crossNorm / crossNorm);
@@ -98,7 +111,7 @@ export class AStarWater implements PathFinder<number> {
       const sx = s % width;
       const sy = (s / width) | 0;
       const h =
-        weight * BASE_COST * (Math.abs(sx - goalX) + Math.abs(sy - goalY));
+        weight * BASE_COST * (dxAbs(sx, goalX) + Math.abs(sy - goalY));
       queue.push(s, h);
     }
 
@@ -143,7 +156,7 @@ export class AStarWater implements PathFinder<number> {
             const h =
               weight *
               BASE_COST *
-              (Math.abs(currentX - goalX) + Math.abs(ny - goalY));
+              (dxAbs(currentX, goalX) + Math.abs(ny - goalY));
             const f = tentativeG + h + crossTieBreaker(currentX, ny);
             queue.push(neighbor, f);
           }
@@ -171,15 +184,16 @@ export class AStarWater implements PathFinder<number> {
             const h =
               weight *
               BASE_COST *
-              (Math.abs(currentX - goalX) + Math.abs(ny - goalY));
+              (dxAbs(currentX, goalX) + Math.abs(ny - goalY));
             const f = tentativeG + h + crossTieBreaker(currentX, ny);
             queue.push(neighbor, f);
           }
         }
       }
 
-      if (currentX !== 0) {
-        const neighbor = current - 1;
+      if (currentX !== 0 || wrapX) {
+        const nx = currentX === 0 ? width - 1 : currentX - 1;
+        const neighbor = currentX === 0 ? current + width - 1 : current - 1;
         const neighborTerrain = terrain[neighbor];
         if (
           closedStamp[neighbor] !== stamp &&
@@ -195,19 +209,19 @@ export class AStarWater implements PathFinder<number> {
             cameFrom[neighbor] = current;
             gScore[neighbor] = tentativeG;
             gScoreStamp[neighbor] = stamp;
-            const nx = currentX - 1;
             const h =
               weight *
               BASE_COST *
-              (Math.abs(nx - goalX) + Math.abs(currentY - goalY));
+              (dxAbs(nx, goalX) + Math.abs(currentY - goalY));
             const f = tentativeG + h + crossTieBreaker(nx, currentY);
             queue.push(neighbor, f);
           }
         }
       }
 
-      if (currentX !== width - 1) {
-        const neighbor = current + 1;
+      if (currentX !== width - 1 || wrapX) {
+        const nx = currentX === width - 1 ? 0 : currentX + 1;
+        const neighbor = currentX === width - 1 ? current - width + 1 : current + 1;
         const neighborTerrain = terrain[neighbor];
         if (
           closedStamp[neighbor] !== stamp &&
@@ -223,11 +237,10 @@ export class AStarWater implements PathFinder<number> {
             cameFrom[neighbor] = current;
             gScore[neighbor] = tentativeG;
             gScoreStamp[neighbor] = stamp;
-            const nx = currentX + 1;
             const h =
               weight *
               BASE_COST *
-              (Math.abs(nx - goalX) + Math.abs(currentY - goalY));
+              (dxAbs(nx, goalX) + Math.abs(currentY - goalY));
             const f = tentativeG + h + crossTieBreaker(nx, currentY);
             queue.push(neighbor, f);
           }

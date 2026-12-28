@@ -346,6 +346,10 @@ export class SpatialQuery {
     const boundsArea =
       (bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1);
     if (boundsArea > REFINE_MAX_SEARCH_AREA) return bestTile;
+    // THREEFRONT: skip rectangular bounded A* when candidate span wraps the antimeridian
+    if (map.wrapX() && bounds.maxX - bounds.minX > map.width() * 0.5) {
+      return bestTile;
+    }
 
     const refinedPath = this.getBoundedAStar().searchBounded(
       candidates,

@@ -12,6 +12,20 @@
       <div id="labels-layer"></div>
       <div id="hud-root"></div>
     </div>
+    <script>
+      if (location.protocol === "file:") {
+        var box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#04070f;color:#f1f5f9;font-family:system-ui,sans-serif;padding:24px;text-align:center;z-index:9999";
+        box.innerHTML =
+          '<div style="max-width:460px;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:24px;line-height:1.55">' +
+          '<h1 style="font-size:20px;margin:0 0 8px">ThreeFront needs a local HTTP server</h1>' +
+          '<p style="color:#94a3b8;font-size:14px;margin:0 0 12px">Browsers block Web Workers, ES modules, and map fetches on <code>file://</code> URLs.</p>' +
+          '<p style="font-size:13px;margin:0">Run <code style="background:#1e293b;padding:2px 6px;border-radius:5px">npm run dev</code> and open <code>http://localhost:5173</code> (see <code>DEPLOY.md</code>).</p>' +
+          "</div>";
+        document.body.appendChild(box);
+      }
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -8,10 +8,35 @@ export interface MatchConfig {
   nationCount: number;
 }
 
+export type BuildableKind = "City" | "DefensePost" | "Port";
+export type UnitKind = BuildableKind | "TransportShip" | "TradeShip";
+
+export interface BuildCosts {
+  City: number;
+  DefensePost: number;
+  Port: number;
+}
+
+export interface UnitSummary {
+  id: number;
+  type: UnitKind;
+  ownerSmallID: number;
+  color: string;
+  isSelf: boolean;
+  tile: number;
+  lastTile: number;
+  level: number;
+  underConstruction: boolean;
+  troops: number;
+}
+
 export type PlayerIntent =
   | { type: "spawn"; tile: number }
   | { type: "attack"; targetSmallID: number | null; ratio: number }
   | { type: "cancel_attack"; targetSmallID: number | null }
+  | { type: "build_unit"; unit: BuildableKind; tile: number }
+  | { type: "upgrade_structure"; unit: BuildableKind; unitId: number }
+  | { type: "boat_attack"; dst: number; ratio: number }
   | { type: "toggle_pause" };
 
 export interface PlayerSummary {
@@ -41,6 +66,7 @@ export interface HudSnapshot {
   paused: boolean;
   totalLandTiles: number;
   totalLandAreaUnits: number;
+  buildCosts: BuildCosts;
   self: PlayerSummary | null;
   players: PlayerSummary[];
   winner: { name: string; isSelf: boolean } | null;
@@ -67,6 +93,7 @@ export interface GameTransport {
   onMapReady(cb: (info: MapReadyInfo) => void): () => void;
   onTileUpdate(cb: (delta: TileDeltaUpdate) => void): () => void;
   onHudUpdate(cb: (hud: HudSnapshot) => void): () => void;
+  onUnitsUpdate(cb: (units: UnitSummary[]) => void): () => void;
   onError(cb: (message: string) => void): () => void;
   dispose(): void;
 }

@@ -49,7 +49,7 @@ function buildWaterChain(game: Game): PathFinder<TileRef> {
   const graph = game.miniWaterGraph();
   const miniMap = game.miniMap();
 
-  if (!hpa || !graph || graph.nodeCount < 100) {
+  if (!hpa || !graph || graph.nodeCount < 100 || game.map().wrapX()) {
     const simple = new AStarWater(miniMap);
     return PathFinderBuilder.create(simple)
       .wrap((pf) => new ShoreCoercingTransformer(pf, miniMap))
