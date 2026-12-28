@@ -22,6 +22,7 @@ import type {
 import type { WorkerInbound, WorkerOutbound } from "../worker/engine.worker";
 
 const CLIENT_ID_KEY = "threefront.mp.clientID";
+const SEAT_TOKEN_PREFIX = "threefront.mp.token.";
 const INTENT_COALESCE_MS = 150;
 const MAX_RECONNECT_ATTEMPTS = 5;
 
@@ -36,6 +37,30 @@ function getOrCreateClientID(): string {
     return id;
   } catch {
     return `c-${Math.random().toString(36).slice(2, 14)}`;
+  }
+}
+
+function loadSeatToken(roomCode: string): string | undefined {
+  try {
+    return window.localStorage.getItem(`${SEAT_TOKEN_PREFIX}${roomCode.toUpperCase()}`) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveSeatToken(roomCode: string, token: string): void {
+  try {
+    window.localStorage.setItem(`${SEAT_TOKEN_PREFIX}${roomCode.toUpperCase()}`, token);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearSeatToken(roomCode: string): void {
+  try {
+    window.localStorage.removeItem(`${SEAT_TOKEN_PREFIX}${roomCode.toUpperCase()}`);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -56,8 +81,8 @@ function buildableToUnitStr(kind: BuildableKind): string {
 
 /**
  * Multiplayer WebSocket transport connecting to Cloudflare Workers + SQLite Durable Objects.
- * Implements the exact same GameTransport seam as LocalTransport so renderer & HUD stay shared.
- * Includes localStorage seat persistence, exponential-backoff reconnect, and safe listener lifecycle.
+ * Implements secret rejoin tokens, trailing intent coalescing (never drops quick clicks),
+ * chunked rejoin replay with progress callbacks, and exponential-backoff reconnect.
  */
 export class WsTransport implements GameTransport {
   public readonly clientID = getOrCreateClientID();
@@ -65,6 +90,7 @@ export class WsTransport implements GameTransport {
   private worker: Worker | null = null;
   private roomListeners = new Set<(state: RoomStatePayload) => void>();
   private connListeners = new Set<(state: ConnectionState, attempt: number) => void>();
+  private rejoinListeners = new Set<(loaded: number, total: number, done: boolean) => void>();
   private mapListeners = new Set<(info: MapReadyInfo) => void>();
   private tileListeners = new Set<(delta: TileDeltaUpdate) => void>();
   private hudListeners = new Set<(hud: HudSnapshot) => void>();
@@ -74,7 +100,10 @@ export class WsTransport implements GameTransport {
   private errorListeners = new Set<(message: string) => void>();
 
   private lastHud: HudSnapshot | null = null;
-  private lastAttackSentMs = 0;
+  private lastCoalescedSentMs = 0;
+  private queuedCoalescedIntent: Omit<WireIntent, "clientID"> | null = null;
+  private coalesceTimer: number | null = null;
+
   private currentRoomCode = "";
   private currentUsername = "Commander";
   private intentionalLeave = false;
@@ -83,6 +112,10 @@ export class WsTransport implements GameTransport {
 
   private emitConn(state: ConnectionState, attempt = 0): void {
     for (const cb of this.connListeners) cb(state, attempt);
+  }
+
+  private emitRejoin(loaded: number, total: number, done: boolean): void {
+    for (const cb of this.rejoinListeners) cb(loaded, total, done);
   }
 
   private ensureWorker(): Worker {
@@ -134,6 +167,14 @@ export class WsTransport implements GameTransport {
     }
   }
 
+  private clearCoalesceTimer(): void {
+    if (this.coalesceTimer !== null) {
+      window.clearTimeout(this.coalesceTimer);
+      this.coalesceTimer = null;
+    }
+    this.queuedCoalescedIntent = null;
+  }
+
   private openSocket(): void {
     if (this.ws) {
       this.ws.onopen = null;
@@ -157,6 +198,7 @@ export class WsTransport implements GameTransport {
         type: "join",
         protocolVersion: PROTOCOL_VERSION,
         clientID: this.clientID,
+        rejoinToken: loadSeatToken(this.currentRoomCode),
         username: this.currentUsername,
       });
     };
@@ -168,12 +210,17 @@ export class WsTransport implements GameTransport {
       } catch {
         return;
       }
-      if (msg.type === "room_state") {
+      if (msg.type === "seat_token") {
+        if (this.currentRoomCode && msg.clientID === this.clientID) {
+          saveSeatToken(this.currentRoomCode, msg.rejoinToken);
+        }
+      } else if (msg.type === "room_state") {
         for (const cb of this.roomListeners) cb(msg.state);
       } else if (msg.type === "game_start") {
         for (const cb of this.roomListeners) cb(msg.state);
         const worker = this.ensureWorker();
         const baseUrl = new URL("./", window.location.href).href;
+        if (msg.totalTurns > 0) this.emitRejoin(0, msg.totalTurns, false);
         const inbound: WorkerInbound = {
           type: "start_lockstep",
           selfClientID: this.clientID,
@@ -182,6 +229,15 @@ export class WsTransport implements GameTransport {
           baseUrl,
         };
         worker.postMessage(inbound);
+      } else if (msg.type === "turn_batch") {
+        this.emitRejoin(msg.loadedTurns, msg.totalTurns, msg.done);
+        if (this.worker) {
+          this.worker.postMessage({
+            type: "server_turn_batch",
+            turns: msg.turns,
+            done: msg.done,
+          } satisfies WorkerInbound);
+        }
       } else if (msg.type === "turn") {
         if (this.worker) {
           this.worker.postMessage({ type: "server_turn", turn: msg.turn } satisfies WorkerInbound);
@@ -192,7 +248,8 @@ export class WsTransport implements GameTransport {
         if (
           msg.code === "VERSION_MISMATCH" ||
           msg.code === "ROOM_FULL" ||
-          msg.code === "MATCH_STARTED"
+          msg.code === "MATCH_STARTED" ||
+          msg.code === "UNAUTHORIZED"
         ) {
           this.intentionalLeave = true;
         }
@@ -260,9 +317,13 @@ export class WsTransport implements GameTransport {
     this.sendWs({ type: "match_ended", winnerName });
   }
 
-  public disconnectRoom(): void {
+  public disconnectRoom(forgetSeat = false): void {
     this.intentionalLeave = true;
     this.clearReconnectTimer();
+    this.clearCoalesceTimer();
+    if (forgetSeat && this.currentRoomCode) {
+      clearSeatToken(this.currentRoomCode);
+    }
     this.currentRoomCode = "";
     this.reconnectAttempts = 0;
     if (this.ws) {
@@ -287,19 +348,40 @@ export class WsTransport implements GameTransport {
   }
 
   sendIntent(intent: PlayerIntent): void {
-    if (intent.type === "toggle_pause") return; // No pausing in shared MP room
+    if (intent.type === "toggle_pause") return;
     if (intent.type === "notify_match_ended") {
       this.notifyMatchEnded(intent.winnerName);
       return;
     }
-    const now = Date.now();
-    if (intent.type === "attack" || intent.type === "move_warship") {
-      if (now - this.lastAttackSentMs < INTENT_COALESCE_MS) return;
-      this.lastAttackSentMs = now;
-    }
 
     const wire = this.encodeIntent(intent);
     if (!wire) return;
+
+    // Trailing coalesce for rapid attacks / warship moves so quick clicks are NEVER silently dropped
+    if (intent.type === "attack" || intent.type === "move_warship") {
+      const now = Date.now();
+      const elapsed = now - this.lastCoalescedSentMs;
+      if (elapsed >= INTENT_COALESCE_MS) {
+        this.lastCoalescedSentMs = now;
+        this.sendWs({ type: "intent", intent: wire });
+      } else {
+        this.queuedCoalescedIntent = wire;
+        if (this.coalesceTimer === null) {
+          const wait = INTENT_COALESCE_MS - elapsed;
+          this.coalesceTimer = window.setTimeout(() => {
+            this.coalesceTimer = null;
+            if (this.queuedCoalescedIntent) {
+              const next = this.queuedCoalescedIntent;
+              this.queuedCoalescedIntent = null;
+              this.lastCoalescedSentMs = Date.now();
+              this.sendWs({ type: "intent", intent: next });
+            }
+          }, wait);
+        }
+      }
+      return;
+    }
+
     this.sendWs({ type: "intent", intent: wire });
   }
 
@@ -372,7 +454,7 @@ export class WsTransport implements GameTransport {
       case "emoji":
         return { type: "emoji", recipient: intent.recipientID === "*" ? "AllPlayers" : intent.recipientID, emoji: intent.emoji };
       case "quick_chat":
-        return { type: "quick_chat", recipient: intent.recipientID, quickChatKey: intent.key };
+        return { type: "quick_chat", recipient: intent.recipientID === "*" ? "AllPlayers" : intent.recipientID, quickChatKey: intent.key };
       default:
         return null;
     }
@@ -388,6 +470,11 @@ export class WsTransport implements GameTransport {
   onConnectionState(cb: (state: ConnectionState, attempt: number) => void): () => void {
     this.connListeners.add(cb);
     return () => this.connListeners.delete(cb);
+  }
+
+  onRejoinProgress(cb: (loaded: number, total: number, done: boolean) => void): () => void {
+    this.rejoinListeners.add(cb);
+    return () => this.rejoinListeners.delete(cb);
   }
 
   onMapReady(cb: (info: MapReadyInfo) => void): () => void {
@@ -425,12 +512,8 @@ export class WsTransport implements GameTransport {
     return () => this.errorListeners.delete(cb);
   }
 
-  /**
-   * Disconnects and clears per-match GameTransport listeners while keeping
-   * room/connection listeners intact so re-joining rooms after Menu always works.
-   */
   dispose(): void {
-    this.disconnectRoom();
+    this.disconnectRoom(false);
     this.mapListeners.clear();
     this.tileListeners.clear();
     this.hudListeners.clear();

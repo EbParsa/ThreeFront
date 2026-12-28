@@ -668,6 +668,7 @@ export class HudView {
     this.creditsPopover.style.display = "none";
     this.creditsPopover.innerHTML = `
       <strong>ThreeFront</strong> · AGPL-3.0<br/>
+      Source code: <a href="https://github.com/EbParsa/ThreeFront" target="_blank" rel="noreferrer">github.com/EbParsa/ThreeFront</a> (AGPL v3)<br/>
       Simulation: <a href="https://github.com/openfrontio/openfrontio" target="_blank" rel="noreferrer">OpenFrontIO</a> (AGPL v3)<br/>
       Textures: <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a> (CC BY 4.0)<br/>
       Clouds: <a href="https://github.com/matteason/live-cloud-maps" target="_blank" rel="noreferrer">matteason/live-cloud-maps</a> (CC0)<br/>

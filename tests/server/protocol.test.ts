@@ -8,12 +8,13 @@ import {
   MAX_ROOM_PLAYERS,
   PROTOCOL_VERSION,
   sanitizeUsername,
+  sanitizeWireIntent,
   SlidingWindowLimiter,
 } from "../../src/shared/protocol";
 
-describe("Multiplayer protocol & GameRoom guards", () => {
-  it("uses protocol v2", () => {
-    expect(PROTOCOL_VERSION).toBe(2);
+describe("Multiplayer protocol & strict validation", () => {
+  it("uses protocol v3", () => {
+    expect(PROTOCOL_VERSION).toBe(3);
   });
 
   it("validates room codes strictly", () => {
@@ -73,7 +74,18 @@ describe("Multiplayer protocol & GameRoom guards", () => {
     expect(chips).toContain("No Nukes");
   });
 
-  it("validates wire intents strictly and rejects malformed payloads", () => {
+  it("strictly validates wire intents, allowlists units/keys, and strips extra fields", () => {
+    const clean = sanitizeWireIntent({
+      type: "build_unit",
+      unit: "City",
+      tile: 1234,
+      extraInjected: "evil",
+      clientID: "spoofed-host",
+    });
+    expect(clean).toEqual({ type: "build_unit", unit: "City", tile: 1234 });
+    expect("extraInjected" in clean!).toBe(false);
+    expect("clientID" in clean!).toBe(false);
+
     expect(isValidWireIntent({ type: "spawn", tile: 1234 })).toBe(true);
     expect(isValidWireIntent({ type: "attack", targetID: null, troops: 50 })).toBe(true);
     expect(isValidWireIntent({ type: "cancel_attack", attackID: "atk-1" })).toBe(true);
@@ -81,14 +93,24 @@ describe("Multiplayer protocol & GameRoom guards", () => {
     expect(isValidWireIntent({ type: "delete_unit", unitId: 4 })).toBe(true);
     expect(isValidWireIntent({ type: "embargo_all", action: "start" })).toBe(true);
     expect(isValidWireIntent({ type: "quick_chat", recipient: "AllPlayers", quickChatKey: "greet.hello" })).toBe(true);
+    expect(isValidWireIntent({ type: "emoji", recipient: "AllPlayers", emoji: "👋" })).toBe(true);
 
+    // Reject bad inputs
     expect(isValidWireIntent(null)).toBe(false);
     expect(isValidWireIntent([])).toBe(false);
     expect(isValidWireIntent({ type: "mark_disconnected", isDisconnected: false })).toBe(false);
     expect(isValidWireIntent({ type: "spawn", tile: -1 })).toBe(false);
+    expect(isValidWireIntent({ type: "spawn", tile: 1.5 })).toBe(false);
+    expect(isValidWireIntent({ type: "spawn", tile: 999_999_999 })).toBe(false);
+    expect(isValidWireIntent({ type: "build_unit", unit: "DeathStar", tile: 10 })).toBe(false);
+    expect(isValidWireIntent({ type: "attack", targetID: "bad id!", troops: 50 })).toBe(false);
+    expect(isValidWireIntent({ type: "attack", targetID: null, troops: 0 })).toBe(false);
     expect(isValidWireIntent({ type: "cancel_attack", attackID: "" })).toBe(false);
     expect(isValidWireIntent({ type: "move_warship", unitIds: [], tile: 10 })).toBe(false);
+    expect(isValidWireIntent({ type: "move_warship", unitIds: [1.2], tile: 10 })).toBe(false);
     expect(isValidWireIntent({ type: "embargo_all", action: "nuke" })).toBe(false);
+    expect(isValidWireIntent({ type: "quick_chat", recipient: "AllPlayers", quickChatKey: "evil.key" })).toBe(false);
+    expect(isValidWireIntent({ type: "emoji", recipient: "AllPlayers", emoji: "<script>" })).toBe(false);
   });
 
   it("sanitizes usernames and enforces sliding-window rate limits", () => {

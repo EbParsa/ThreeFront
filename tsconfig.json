@@ -23,5 +23,5 @@
     }
   },
   "include": ["src", "scripts", "tests", "packages"],
-  "exclude": ["src/server"]
+  "exclude": ["src/server", "tests/server/gameRoom.test.ts"]
 }

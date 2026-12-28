@@ -1,7 +1,12 @@
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_ROOM_PLAYERS = 16;
 export const MAX_INTENTS_PER_SEC = 20;
+export const MAX_LOBBY_MSGS_PER_SEC = 8;
+export const MAX_WS_MSG_BYTES = 4096;
+export const MAX_MAP_TILE_REF = 2_097_152; // supports up to 2048x1024
 export const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
+export const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{4,48}$/;
+export const REJOIN_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
 export type DifficultyName = "Easy" | "Medium" | "Hard" | "Impossible";
 export type RoomGameMode = "FFA" | "Teams";
@@ -106,6 +111,7 @@ export type ClientToServerMsg =
       type: "join";
       protocolVersion: number;
       clientID: string;
+      rejoinToken?: string;
       username: string;
     }
   | {
@@ -137,14 +143,29 @@ export type ClientToServerMsg =
 
 export type ServerToClientMsg =
   | {
+      /** Sent privately ONLY to the owning socket; never broadcast. */
+      type: "seat_token";
+      clientID: string;
+      rejoinToken: string;
+    }
+  | {
       type: "room_state";
       state: RoomStatePayload;
     }
   | {
       type: "game_start";
       gameStart: WireGameStart;
+      /** For fresh starts this is []; for mid-match rejoins turns stream via turn_batch. */
       initialTurns: WireTurn[];
+      totalTurns: number;
       state: RoomStatePayload;
+    }
+  | {
+      type: "turn_batch";
+      turns: WireTurn[];
+      loadedTurns: number;
+      totalTurns: number;
+      done: boolean;
     }
   | {
       type: "turn";
@@ -172,88 +193,167 @@ export type ServerToClientMsg =
       t: number;
     };
 
-const ALLOWED_INTENT_TYPES = new Set([
-  "spawn",
-  "attack",
-  "cancel_attack",
-  "cancel_boat",
-  "build_unit",
-  "upgrade_structure",
-  "delete_unit",
-  "move_warship",
-  "boat",
-  "allianceRequest",
-  "allianceReject",
-  "allianceExtension",
-  "breakAlliance",
-  "donate_gold",
-  "donate_troops",
-  "embargo",
-  "embargo_all",
-  "targetPlayer",
-  "emoji",
-  "quick_chat",
+const ALLOWED_UNIT_STRINGS = new Set([
+  "City",
+  "Defense Post",
+  "Port",
+  "Factory",
+  "Warship",
+  "Missile Silo",
+  "SAM Launcher",
+  "Atom Bomb",
+  "Hydrogen Bomb",
+  "MIRV",
 ]);
 
-export function isValidWireIntent(raw: unknown): raw is Omit<WireIntent, "clientID"> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+const ALLOWED_QUICK_CHAT_KEYS = new Set([
+  "greet.hello",
+  "greet.good_luck",
+  "greet.have_fun",
+  "greet.gg",
+  "greet.thanks",
+  "greet.oops",
+  "greet.trust_me",
+  "greet.why_attack",
+  "help.troops",
+  "help.gold",
+  "help.no_attack",
+  "help.alliance",
+  "help.renew_alliance",
+  "help.trade_partners",
+  "attack.build_warships",
+  "attack.build_sams",
+  "attack.crown",
+  "attack.spend_gold",
+  "defend.build_posts",
+  "warnings.stalemate",
+  "warnings.nuke_threat",
+  "warnings.stop_war",
+  "warnings.stop_trading_enemies",
+]);
+
+const ID_SAFE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const EMOJI_SAFE_RE = /^[\p{Extended_Pictographic}\uFE0F\u200D]{1,8}$/u;
+
+function isSafeInt(v: unknown, min: number, max: number): v is number {
+  return typeof v === "number" && Number.isInteger(v) && Number.isFinite(v) && v >= min && v <= max;
+}
+
+function isSafeNonNegNum(v: unknown, max: number): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
+}
+
+function isSafeId(v: unknown): v is string {
+  return typeof v === "string" && ID_SAFE_RE.test(v);
+}
+
+/**
+ * Strictly validates a client-sent intent and returns a fresh object containing
+ * ONLY the expected allowlisted fields (dropping any extra/injected keys).
+ */
+export function sanitizeWireIntent(raw: unknown): Omit<WireIntent, "clientID"> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.type !== "string" || !ALLOWED_INTENT_TYPES.has(obj.type)) {
-    return false;
-  }
-  const isFiniteNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  if (typeof obj.type !== "string") return null;
+
   switch (obj.type) {
     case "spawn":
-      return isFiniteNum(obj.tile) && (obj.tile as number) >= 0;
+      if (!isSafeInt(obj.tile, 0, MAX_MAP_TILE_REF)) return null;
+      return { type: "spawn", tile: obj.tile };
+
     case "attack":
-      return (obj.targetID === null || typeof obj.targetID === "string") && isFiniteNum(obj.troops);
+      if (obj.targetID !== null && !isSafeId(obj.targetID)) return null;
+      if (!isSafeNonNegNum(obj.troops, 1e12) || obj.troops < 1) return null;
+      return { type: "attack", targetID: obj.targetID, troops: Math.floor(obj.troops) };
+
     case "cancel_attack":
-      return typeof obj.attackID === "string" && obj.attackID.length > 0 && obj.attackID.length <= 64;
+      if (!isSafeId(obj.attackID)) return null;
+      return { type: "cancel_attack", attackID: obj.attackID };
+
     case "cancel_boat":
-      return isFiniteNum(obj.unitID);
+      if (!isSafeInt(obj.unitID, 0, 10_000_000)) return null;
+      return { type: "cancel_boat", unitID: obj.unitID };
+
     case "build_unit":
-      return typeof obj.unit === "string" && isFiniteNum(obj.tile);
-    case "upgrade_structure":
-      return typeof obj.unit === "string" && isFiniteNum(obj.unitId);
+      if (typeof obj.unit !== "string" || !ALLOWED_UNIT_STRINGS.has(obj.unit)) return null;
+      if (!isSafeInt(obj.tile, 0, MAX_MAP_TILE_REF)) return null;
+      return { type: "build_unit", unit: obj.unit, tile: obj.tile };
+
+    case "upgrade_structure": {
+      if (typeof obj.unit !== "string" || !ALLOWED_UNIT_STRINGS.has(obj.unit)) return null;
+      if (!isSafeInt(obj.unitId, 0, 10_000_000)) return null;
+      const amount = obj.amount === undefined ? 1 : obj.amount;
+      if (!isSafeInt(amount, 1, 100)) return null;
+      return { type: "upgrade_structure", unit: obj.unit, unitId: obj.unitId, amount };
+    }
+
     case "delete_unit":
-      return isFiniteNum(obj.unitId);
+      if (!isSafeInt(obj.unitId, 0, 10_000_000)) return null;
+      return { type: "delete_unit", unitId: obj.unitId };
+
     case "move_warship":
-      return (
-        Array.isArray(obj.unitIds) &&
-        obj.unitIds.length > 0 &&
-        obj.unitIds.length <= 64 &&
-        obj.unitIds.every((id) => isFiniteNum(id)) &&
-        isFiniteNum(obj.tile)
-      );
+      if (!Array.isArray(obj.unitIds) || obj.unitIds.length === 0 || obj.unitIds.length > 64) return null;
+      if (!obj.unitIds.every((id) => isSafeInt(id, 0, 10_000_000))) return null;
+      if (!isSafeInt(obj.tile, 0, MAX_MAP_TILE_REF)) return null;
+      return { type: "move_warship", unitIds: [...obj.unitIds], tile: obj.tile };
+
     case "boat":
-      return isFiniteNum(obj.dst) && isFiniteNum(obj.troops);
+      if (!isSafeInt(obj.dst, 0, MAX_MAP_TILE_REF)) return null;
+      if (!isSafeNonNegNum(obj.troops, 1e12) || obj.troops < 1) return null;
+      return { type: "boat", dst: obj.dst, troops: Math.floor(obj.troops) };
+
     case "allianceRequest":
     case "allianceExtension":
     case "breakAlliance":
-      return typeof obj.recipient === "string";
+      if (!isSafeId(obj.recipient)) return null;
+      return { type: obj.type, recipient: obj.recipient };
+
     case "allianceReject":
-      return typeof obj.requestor === "string";
+      if (!isSafeId(obj.requestor)) return null;
+      return { type: "allianceReject", requestor: obj.requestor };
+
     case "donate_gold":
-      return typeof obj.recipient === "string" && isFiniteNum(obj.gold) && (obj.gold as number) >= 0;
+      if (!isSafeId(obj.recipient) || !isSafeNonNegNum(obj.gold, 1e12)) return null;
+      return { type: "donate_gold", recipient: obj.recipient, gold: Math.floor(obj.gold) };
+
     case "donate_troops":
-      return typeof obj.recipient === "string" && isFiniteNum(obj.troops) && (obj.troops as number) >= 0;
+      if (!isSafeId(obj.recipient) || !isSafeNonNegNum(obj.troops, 1e12)) return null;
+      return { type: "donate_troops", recipient: obj.recipient, troops: Math.floor(obj.troops) };
+
     case "embargo":
-      return typeof obj.targetID === "string" && (obj.action === "start" || obj.action === "stop");
+      if (!isSafeId(obj.targetID)) return null;
+      if (obj.action !== "start" && obj.action !== "stop") return null;
+      return { type: "embargo", targetID: obj.targetID, action: obj.action };
+
     case "embargo_all":
-      return obj.action === "start" || obj.action === "stop";
+      if (obj.action !== "start" && obj.action !== "stop") return null;
+      return { type: "embargo_all", action: obj.action };
+
     case "targetPlayer":
-      return typeof obj.target === "string";
+      if (!isSafeId(obj.target)) return null;
+      return { type: "targetPlayer", target: obj.target };
+
     case "emoji":
-      return typeof obj.recipient === "string" && typeof obj.emoji === "string" && obj.emoji.length <= 16;
+      if (obj.recipient !== "AllPlayers" && !isSafeId(obj.recipient)) return null;
+      if (typeof obj.emoji !== "string" || !EMOJI_SAFE_RE.test(obj.emoji)) return null;
+      return { type: "emoji", recipient: obj.recipient, emoji: obj.emoji };
+
     case "quick_chat":
-      return (
-        typeof obj.recipient === "string" &&
-        typeof obj.quickChatKey === "string" &&
-        obj.quickChatKey.length <= 64
-      );
+      if (obj.recipient !== "AllPlayers" && obj.recipient !== "*" && !isSafeId(obj.recipient)) return null;
+      if (typeof obj.quickChatKey !== "string" || !ALLOWED_QUICK_CHAT_KEYS.has(obj.quickChatKey)) return null;
+      return {
+        type: "quick_chat",
+        recipient: obj.recipient === "*" ? "AllPlayers" : obj.recipient,
+        quickChatKey: obj.quickChatKey,
+      };
+
     default:
-      return false;
+      return null;
   }
+}
+
+export function isValidWireIntent(raw: unknown): raw is Omit<WireIntent, "clientID"> {
+  return sanitizeWireIntent(raw) !== null;
 }
 
 export function formatRulesSummary(cfg: RoomConfig): string[] {
@@ -350,6 +450,16 @@ export function generateRoomCode(length = 6): string {
   crypto.getRandomValues(bytes);
   for (let i = 0; i < length; i++) {
     out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+export function generateSecretToken(bytesLen = 24): string {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const b of bytes) {
+    out += b.toString(16).padStart(2, "0");
   }
   return out;
 }

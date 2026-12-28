@@ -245,6 +245,14 @@ function ensureWsTransport(): WsTransport {
         hud.setConnectionBanner(null);
       }
     });
+    wsTransport.onRejoinProgress((loaded, total, done) => {
+      if (done || total === 0) {
+        hud.setConnectionBanner(null);
+      } else {
+        const pct = Math.min(99, Math.round((loaded / total) * 100));
+        hud.setConnectionBanner(`Rejoining match… ${pct}% (${loaded}/${total})`);
+      }
+    });
   }
   bindTransport(wsTransport);
   return wsTransport;

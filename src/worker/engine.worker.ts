@@ -158,6 +158,7 @@ export type WorkerInbound =
       baseUrl: string;
     }
   | { type: "server_turn"; turn: WireTurn }
+  | { type: "server_turn_batch"; turns: WireTurn[]; done: boolean }
   | { type: "intent"; intent: PlayerIntent }
   | { type: "set_paused"; paused: boolean }
   | { type: "stop" };
@@ -1060,6 +1061,20 @@ ctx.onmessage = (e: MessageEvent<WorkerInbound>) => {
           bufferedServerTurns.push(msg.turn);
         } else {
           executeServerTurn(msg.turn);
+        }
+      }
+      break;
+    case "server_turn_batch":
+      if (mode === "lockstep") {
+        if (lockstepInitializing || !runner) {
+          for (const t of msg.turns) bufferedServerTurns.push(t);
+        } else {
+          catchingUp = !msg.done;
+          for (let i = 0; i < msg.turns.length; i++) {
+            if (msg.done && i === msg.turns.length - 1) catchingUp = false;
+            executeServerTurn(msg.turns[i]);
+          }
+          catchingUp = false;
         }
       }
       break;
