@@ -13,21 +13,31 @@ npm run build
 npm run preview  # production build at http://localhost:4173
 ```
 
-## 2. Static Deployment — Cloudflare Pages (\$0)
+## 2. Static Deployment — Cloudflare Workers Builds (\$0, Recommended)
 
-### Option A: Git Integration (Recommended)
-1. Push this repository to GitHub / GitLab.
-2. Open **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**.
+### Option A: Git Integration via Workers Builds (`wrangler.jsonc`)
+1. Push this repository (including `wrangler.jsonc`) to GitHub / GitLab.
+2. Open **Cloudflare Dashboard → Workers & Pages → Create → Connect to Git**.
 3. Select the repository and configure:
-   - **Framework preset:** `Vite`
+   - **Project name:** `threefront` *(must match `"name"` in `wrangler.jsonc`)*
+   - **Build command:** `npm run build`
+   - **Deploy command:** `npx wrangler deploy`
+   - **Preview command:** `npx wrangler preview`
+   - **Path (Root directory):** `/` *(leave at repo root — **not** `/dist`)*
+   - **Environment variables:** none needed
+4. Deploy. Cloudflare serves `dist/` (globe textures, `map.bin`, ES worker) globally over HTTPS for free, and keeps you on the same Worker for future Durable Objects multiplayer.
+
+### Option B: Classic Cloudflare Pages
+1. Open **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**.
+2. Configure:
    - **Build command:** `npm run build`
    - **Build output directory:** `dist`
-4. Deploy. Cloudflare serves the globe textures, `map.bin`, and ES worker globally over HTTPS for free.
+   - **Root directory:** *(leave empty)*
 
-### Option B: Manual CLI Deploy (Wrangler)
+### Option C: Manual CLI Deploy (Wrangler)
 ```bash
 npm run build
-npx wrangler pages deploy dist --project-name=threefront
+npx wrangler deploy
 ```
 
 *(Because `vite.config.ts` uses `base: "./"`, the exact same `dist/` bundle also deploys unchanged to Vercel, Netlify, or GitHub Pages.)*
