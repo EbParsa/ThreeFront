@@ -1,4 +1,4 @@
-import type { RoomGameMode } from "../shared/protocol";
+import type { RoomConfig, RoomGameMode } from "../shared/protocol";
 
 export type DifficultyKey = "Easy" | "Medium" | "Hard" | "Impossible";
 
@@ -10,6 +10,7 @@ export interface MatchConfig {
   nationCount: number;
   gameMode?: RoomGameMode;
   teamCount?: 2 | 3 | 4;
+  rules?: RoomConfig;
 }
 
 export type BuildableKind =
@@ -73,6 +74,26 @@ export interface UnitSummary {
   level: number;
   underConstruction: boolean;
   troops: number;
+  cooldownTicks: number;
+  isRetreating?: boolean;
+}
+
+export interface OutgoingAttackSummary {
+  id: string;
+  targetSmallID: number;
+  targetName: string;
+  targetColor: string;
+  troops: number;
+  retreating: boolean;
+  sourceTile: number | null;
+  targetTile: number | null;
+}
+
+export interface TeamTotalSummary {
+  team: string;
+  color: string;
+  areaUnits: number;
+  memberCount: number;
 }
 
 export interface RailUpdate {
@@ -83,19 +104,21 @@ export interface RailUpdate {
 export type GameEvent =
   | { kind: "nuke_launch"; unitId: number; unitType: UnitKind; fromTile: number; toTile: number; color: string }
   | { kind: "nuke_impact"; tile: number; unitType: UnitKind }
-  | { kind: "sam_intercept"; tile: number }
+  | { kind: "sam_intercept"; tile: number; color: string }
   | { kind: "alliance_request"; fromID: string; fromName: string; fromSmallID: number }
   | { kind: "alliance_broken"; name: string }
   | { kind: "emoji"; playerID: string; emoji: string }
   | { kind: "quick_chat"; fromName: string; text: string }
   | { kind: "win"; isSelf: boolean; name: string }
-  | { kind: "build_ok" }
-  | { kind: "boat_ok" };
+  | { kind: "build_ok"; unit: BuildableKind }
+  | { kind: "boat_ok" }
+  | { kind: "action_failed"; reason: string };
 
 export type PlayerIntent =
   | { type: "spawn"; tile: number }
   | { type: "attack"; targetSmallID: number | null; ratio: number }
-  | { type: "cancel_attack"; targetSmallID: number | null }
+  | { type: "cancel_attack"; attackID: string }
+  | { type: "cancel_boat"; unitID: number }
   | { type: "build_unit"; unit: BuildableKind; tile: number }
   | { type: "upgrade_structure"; unit: BuildableKind; unitId: number }
   | { type: "delete_unit"; unitId: number }
@@ -108,9 +131,11 @@ export type PlayerIntent =
   | { type: "donate_gold"; recipientID: string; amount: number }
   | { type: "donate_troops"; recipientID: string; ratio: number }
   | { type: "embargo"; targetID: string; action: "start" | "stop" }
+  | { type: "embargo_all"; action: "start" | "stop" }
   | { type: "target_player"; targetID: string }
   | { type: "emoji"; recipientID: string; emoji: string }
   | { type: "quick_chat"; recipientID: string; key: string }
+  | { type: "notify_match_ended"; winnerName: string }
   | { type: "toggle_pause" };
 
 export interface PlayerSummary {
@@ -146,6 +171,15 @@ export interface HudSnapshot {
   totalLandTiles: number;
   totalLandAreaUnits: number;
   buildCosts: BuildCosts;
+  disabledUnits: BuildableKind[];
+  siloReadyCount: number;
+  siloTotalCount: number;
+  siloNextReadySec: number;
+  nukeRadii: { AtomBomb: number; HydrogenBomb: number; MIRV: number };
+  samRange: number;
+  rulesSummary: string[];
+  outgoingAttacks: OutgoingAttackSummary[];
+  teamTotals: TeamTotalSummary[];
   self: PlayerSummary | null;
   players: PlayerSummary[];
   winner: { name: string; isSelf: boolean } | null;

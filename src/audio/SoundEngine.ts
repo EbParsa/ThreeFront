@@ -70,6 +70,14 @@ export class SoundEngine {
     this.tone(440, 660, 0.16, 0.05, "sine");
   }
 
+  public samIntercept(): void {
+    this.tone(920, 1480, 0.12, 0.05, "triangle");
+  }
+
+  public error(): void {
+    this.tone(175, 130, 0.11, 0.05, "square");
+  }
+
   public win(isSelf: boolean): void {
     if (isSelf) {
       this.tone(440, 660, 0.25, 0.07, "triangle");

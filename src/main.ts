@@ -15,6 +15,7 @@ import type {
   GameTransport,
   HudSnapshot,
   PlayerSummary,
+  UnitSummary,
 } from "./transport/GameTransport";
 import { LocalTransport } from "./transport/LocalTransport";
 import { WsTransport } from "./transport/WsTransport";
@@ -43,10 +44,15 @@ let transportUnsubs: Array<() => void> = [];
 
 let territoryTex: TerritoryTexture | null = null;
 let latestHud: HudSnapshot | null = null;
+let mapWidth = 1024;
+let mapHeight = 512;
 let playerBySmallID = new Map<number, PlayerSummary>();
 let isPlaying = false;
 let autoSpinOnStart = true;
 let pendingBuild: BuildableKind | null = null;
+let boatMode = false;
+let selectedUnit: UnitSummary | null = null;
+let matchEndNotified = false;
 
 function terrainLabel(isLand: boolean, magnitude: number): string {
   if (!isLand) return "Ocean";
@@ -57,8 +63,35 @@ function terrainLabel(isLand: boolean, magnitude: number): string {
 
 function setBuildMode(kind: BuildableKind | null): void {
   pendingBuild = kind;
+  if (kind) setBoatMode(false);
   hud.setActiveBuild(kind);
-  canvas.style.cursor = kind ? "crosshair" : "grab";
+  scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
+  canvas.style.cursor = kind || boatMode ? "crosshair" : "grab";
+}
+
+function setBoatMode(active: boolean): void {
+  boatMode = active;
+  if (active) {
+    pendingBuild = null;
+    hud.setActiveBuild(null);
+    scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
+  }
+  hud.setBoatMode(active);
+  canvas.style.cursor = active || pendingBuild ? "crosshair" : "grab";
+}
+
+function clearSelection(): void {
+  selectedUnit = null;
+  unitLayer.clearSelectedWarships();
+  hud.setSelectedUnit(null, 0);
+}
+
+function focusHome(): void {
+  const selfP = latestHud?.self;
+  if (!selfP || selfP.labelX === null || selfP.labelY === null) return;
+  const lon = selfP.labelX * 360 - 180;
+  const lat = 90 - selfP.labelY * 180;
+  scene.focusLatLon(lat, lon, EARTH_RADIUS * 2.15);
 }
 
 function handleEvents(events: GameEvent[]): void {
@@ -71,6 +104,21 @@ function handleEvents(events: GameEvent[]): void {
       case "nuke_impact":
         arcLayer.addImpact(ev.tile, ev.unitType);
         sfx.nukeImpact();
+        break;
+      case "sam_intercept":
+        arcLayer.addSamIntercept(ev.tile, ev.color);
+        sfx.samIntercept();
+        hud.showInfo("SAM intercepted incoming missile!");
+        break;
+      case "build_ok":
+        sfx.build();
+        break;
+      case "boat_ok":
+        sfx.boat();
+        break;
+      case "action_failed":
+        sfx.error();
+        hud.showError(ev.reason);
         break;
       case "alliance_request":
         hud.showAllianceRequest(ev.fromID, ev.fromName);
@@ -85,10 +133,14 @@ function handleEvents(events: GameEvent[]): void {
         break;
       }
       case "quick_chat":
-        hud.showInfo(`Chat: ${ev.text}`);
+        hud.showInfo(`${ev.fromName}: ${ev.text}`);
         break;
       case "win":
         sfx.win(ev.isSelf);
+        if (latestHud?.isMultiplayer && !matchEndNotified) {
+          matchEndNotified = true;
+          activeTransport.sendIntent({ type: "notify_match_ended", winnerName: ev.name });
+        }
         break;
     }
   }
@@ -101,6 +153,8 @@ function bindTransport(t: GameTransport): void {
 
   transportUnsubs.push(
     t.onMapReady((info) => {
+      mapWidth = info.width;
+      mapHeight = info.height;
       territoryTex?.dispose();
       territoryTex = new TerritoryTexture(info.width, info.height);
       scene.globe.bindTerritoryTexture(territoryTex);
@@ -128,10 +182,19 @@ function bindTransport(t: GameTransport): void {
       if (snap.self && snap.self.smallID > 0) {
         scene.globe.setSelfSmallID(snap.self.smallID);
       }
+      arcLayer.updateAttackLines(snap.outgoingAttacks);
       hud.update(snap);
     }),
     t.onUnitsUpdate((units) => {
       unitLayer.syncUnits(units);
+      hud.setOwnedBoats(unitLayer.getOwnedTransportShips());
+      if (selectedUnit) {
+        const refreshed = units.find((u) => u.id === selectedUnit!.id) ?? null;
+        selectedUnit = refreshed;
+        if (unitLayer.getSelectedWarshipIDs().length === 0) {
+          hud.setSelectedUnit(refreshed, 0);
+        }
+      }
     }),
     t.onRailUpdate((rail) => {
       railLayer.applyUpdate(rail);
@@ -148,13 +211,17 @@ function bindTransport(t: GameTransport): void {
 function resetVisualState(): void {
   isPlaying = false;
   latestHud = null;
+  matchEndNotified = false;
   playerBySmallID.clear();
   territoryTex?.clear();
   unitLayer.clear();
   arcLayer.clear();
   railLayer.clear();
+  clearSelection();
   setBuildMode(null);
+  setBoatMode(false);
   scene.globe.setHoverSmallID(0);
+  scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
   autoSpinOnStart = true;
 }
 
@@ -164,10 +231,31 @@ function ensureWsTransport(): WsTransport {
     wsTransport.onRoomState((state) => {
       hud.setSelfClientID(wsTransport!.clientID);
       hud.setRoomState(state);
+      if (state.status === "lobby" && isPlaying) {
+        resetVisualState();
+        hud.setMode("start");
+      }
+    });
+    wsTransport.onConnectionState((state, attempt) => {
+      if (state === "reconnecting") {
+        hud.setConnectionBanner(`Reconnecting to room (attempt ${attempt})…`);
+      } else if (state === "disconnected") {
+        hud.setConnectionBanner("Disconnected from room.");
+      } else {
+        hud.setConnectionBanner(null);
+      }
     });
   }
   bindTransport(wsTransport);
   return wsTransport;
+}
+
+function clearRoomUrlParam(): void {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("room")) {
+    url.searchParams.delete("room");
+    window.history.replaceState({}, "", url.toString());
+  }
 }
 
 const hud = new HudView(hudRoot, settings, {
@@ -175,6 +263,7 @@ const hud = new HudView(hudRoot, settings, {
     settings = next;
     saveSettings(settings);
     wsTransport?.disconnectRoom();
+    clearRoomUrlParam();
     const local = new LocalTransport();
     bindTransport(local);
     resetVisualState();
@@ -189,6 +278,7 @@ const hud = new HudView(hudRoot, settings, {
       nationCount: settings.nationCount,
       difficulty: settings.difficulty,
       attackRatio: settings.attackRatio,
+      rules: settings.rules,
     });
   },
   onCreateRoom: (next) => {
@@ -212,10 +302,10 @@ const hud = new HudView(hudRoot, settings, {
   },
   onLeaveRoom: () => {
     wsTransport?.disconnectRoom();
-    const url = new URL(window.location.href);
-    url.searchParams.delete("room");
-    window.history.replaceState({}, "", url.toString());
+    clearRoomUrlParam();
+    resetVisualState();
     hud.setRoomState(null);
+    hud.setMode("start");
   },
   onUpdateRoomConfig: (patch) => {
     wsTransport?.updateRoomConfig(patch);
@@ -227,15 +317,27 @@ const hud = new HudView(hudRoot, settings, {
     sfx.click();
     wsTransport?.startRoomGame();
   },
+  onReturnToLobby: () => {
+    resetVisualState();
+    wsTransport?.returnToLobby();
+    hud.setMode("start");
+  },
   onTogglePause: () => {
     activeTransport.sendIntent({ type: "toggle_pause" });
   },
   onRestart: () => {
     wsTransport?.disconnectRoom();
+    clearRoomUrlParam();
     activeTransport.dispose();
     resetVisualState();
     hud.setRoomState(null);
     hud.setMode("start");
+  },
+  onFocusHome: () => {
+    focusHome();
+  },
+  onToggleBoatMode: () => {
+    setBoatMode(!boatMode);
   },
   onRatioChange: (ratio) => {
     settings.attackRatio = ratio;
@@ -263,6 +365,42 @@ const hud = new HudView(hudRoot, settings, {
   onSelectBuild: (kind) => {
     setBuildMode(kind);
     if (kind) sfx.click();
+  },
+  onCancelAttack: (attackID) => {
+    activeTransport.sendIntent({ type: "cancel_attack", attackID });
+    hud.showInfo("Retreating attack…");
+    sfx.click();
+  },
+  onCancelBoat: (unitID) => {
+    activeTransport.sendIntent({ type: "cancel_boat", unitID });
+    hud.showInfo("Recalling transport ship…");
+    sfx.click();
+  },
+  onUpgradeUnit: (unit) => {
+    activeTransport.sendIntent({
+      type: "upgrade_structure",
+      unit: unit.type as BuildableKind,
+      unitId: unit.id,
+    });
+    sfx.build();
+  },
+  onDemolishUnit: (unit) => {
+    activeTransport.sendIntent({ type: "delete_unit", unitId: unit.id });
+    hud.showInfo(`Demolishing ${unit.type}…`);
+    clearSelection();
+    sfx.click();
+  },
+  onClearSelection: () => {
+    clearSelection();
+  },
+  onEmbargoAll: (action) => {
+    activeTransport.sendIntent({ type: "embargo_all", action });
+    hud.showInfo(action === "start" ? "Embargoed all players." : "Lifted all embargoes.");
+    sfx.click();
+  },
+  onQuickChat: (key, recipientID) => {
+    activeTransport.sendIntent({ type: "quick_chat", key, recipientID });
+    sfx.click();
   },
   onDiplomacyAction: (action, targetID, extra) => {
     switch (action) {
@@ -334,22 +472,26 @@ const interaction = new GlobeInteraction(
   scene.camera,
   scene.globe.surfaceMesh,
   {
-    onClick: (hit, button) => {
+    onClick: (hit, button, shiftKey) => {
       if (!isPlaying || !latestHud || latestHud.winner) return;
 
-      // Right-click: cancel build mode, move owned Warship on water, or launch Transport Ship
-      if (button === 2) {
-        if (pendingBuild) {
+      // Right-click OR touch Boat Mode: move selected/all Warships on water, or launch boat
+      if (button === 2 || (button === 0 && boatMode)) {
+        if (button === 2 && pendingBuild) {
           setBuildMode(null);
           return;
         }
         if (latestHud.inSpawnPhase || !territoryTex) return;
         if (!hit.isLand) {
-          const ships = unitLayer.getAllOwnedWarshipIDs();
+          const sel = unitLayer.getSelectedWarshipIDs();
+          const ships = sel.length > 0 ? sel : unitLayer.getAllOwnedWarshipIDs();
           if (ships.length > 0) {
             activeTransport.sendIntent({ type: "move_warship", unitIds: ships, tile: hit.tileRef });
             sfx.boat();
+          } else {
+            hud.showError("No owned Warships to move.");
           }
+          if (boatMode) setBoatMode(false);
           return;
         }
         const targetOwner = territoryTex.ownerAt(hit.tileRef);
@@ -359,7 +501,8 @@ const interaction = new GlobeInteraction(
           dst: hit.tileRef,
           ratio: settings.attackRatio,
         });
-        sfx.boat();
+        if (latestHud.isMultiplayer) sfx.boat();
+        if (boatMode) setBoatMode(false);
         return;
       }
 
@@ -367,6 +510,7 @@ const interaction = new GlobeInteraction(
 
       if (latestHud.inSpawnPhase) {
         if (!hit.isLand) {
+          sfx.error();
           hud.showError("Pick a land tile to deploy!");
           return;
         }
@@ -384,12 +528,14 @@ const interaction = new GlobeInteraction(
           pendingBuild === "MIRV";
         const isWaterUnit = pendingBuild === "Warship";
         if (isWaterUnit && hit.isLand) {
+          sfx.error();
           hud.showError("Deploy Warships in ocean water.");
           return;
         }
         if (!isNuke && !isWaterUnit) {
           const owner = territoryTex.ownerAt(hit.tileRef);
           if (!hit.isLand || !latestHud.self || owner !== latestHud.self.smallID) {
+            sfx.error();
             hud.showError("Build structures on your own territory.");
             return;
           }
@@ -399,27 +545,46 @@ const interaction = new GlobeInteraction(
           unit: pendingBuild,
           tile: hit.tileRef,
         });
-        if (isNuke) sfx.nukeLaunch();
-        else sfx.build();
+        // Real build_ok / action_failed / nuke_launch events trigger SFX!
         setBuildMode(null);
         return;
       }
 
-      if (!hit.isLand) return;
-      const targetOwner = territoryTex.ownerAt(hit.tileRef);
-      if (latestHud.self && targetOwner === latestHud.self.smallID) {
-        const near = unitLayer.findOwnedUpgradableNear(hit.tileRef, 8);
-        if (near) {
-          activeTransport.sendIntent({
-            type: "upgrade_structure",
-            unit: near.type,
-            unitId: near.id,
-          });
-          sfx.build();
+      // Clicking ocean: select owned Warship near cursor, or move currently selected Warships
+      if (!hit.isLand) {
+        const nearShip = unitLayer.findOwnedWarshipNear(hit.tileRef, 14);
+        if (nearShip) {
+          selectedUnit = null;
+          if (shiftKey) unitLayer.toggleSelectedWarship(nearShip.id);
+          else unitLayer.setSelectedWarships([nearShip.id]);
+          hud.setSelectedUnit(null, unitLayer.getSelectedWarshipIDs().length);
+          sfx.click();
+          return;
+        }
+        const sel = unitLayer.getSelectedWarshipIDs();
+        if (sel.length > 0) {
+          activeTransport.sendIntent({ type: "move_warship", unitIds: sel, tile: hit.tileRef });
+          sfx.boat();
         }
         return;
       }
 
+      // Clicking own land: select structure (Upgrade / Demolish)
+      const targetOwner = territoryTex.ownerAt(hit.tileRef);
+      if (latestHud.self && targetOwner === latestHud.self.smallID) {
+        const nearStruct = unitLayer.findOwnedStructureNear(hit.tileRef, 9);
+        if (nearStruct) {
+          unitLayer.clearSelectedWarships();
+          selectedUnit = nearStruct;
+          hud.setSelectedUnit(nearStruct, 0);
+          sfx.click();
+        } else {
+          clearSelection();
+        }
+        return;
+      }
+
+      clearSelection();
       activeTransport.sendIntent({
         type: "attack",
         targetSmallID: targetOwner === 0 ? null : targetOwner,
@@ -430,6 +595,7 @@ const interaction = new GlobeInteraction(
     onHover: (hit, cx, cy) => {
       if (!isPlaying || !hit || !territoryTex) {
         scene.globe.setHoverSmallID(0);
+        scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
         hud.setTooltip(null, null, 0, 0);
         return;
       }
@@ -438,31 +604,50 @@ const interaction = new GlobeInteraction(
       const terrain = terrainLabel(hit.isLand, hit.magnitude);
 
       if (pendingBuild && latestHud) {
-        const cost = latestHud.buildCosts[pendingBuild];
         const isNuke =
           pendingBuild === "AtomBomb" ||
           pendingBuild === "HydrogenBomb" ||
           pendingBuild === "MIRV";
+        if (isNuke) {
+          const r = latestHud.nukeRadii[pendingBuild];
+          scene.globe.setPreviewRing(hit.tileRef, r, pendingBuild === "AtomBomb" ? 0xfbbf24 : 0xef4444, mapWidth, mapHeight);
+        } else if (pendingBuild === "SAMLauncher") {
+          scene.globe.setPreviewRing(hit.tileRef, latestHud.samRange, 0x38bdf8, mapWidth, mapHeight);
+        } else {
+          scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
+        }
+        const cost = latestHud.buildCosts[pendingBuild];
+        const infGold = latestHud.rulesSummary.includes("∞ Gold");
         hud.setTooltip(
           `${isNuke ? "Launch" : "Build"} ${pendingBuild}`,
-          `${Math.round(cost / 1000)}K gold`,
+          infGold ? "Free (∞ Gold)" : `${Math.round(cost / 1000)}K gold`,
           cx,
           cy,
         );
         return;
       }
 
+      scene.globe.setPreviewRing(null, 0, 0, mapWidth, mapHeight);
+
+      if (!hit.isLand) {
+        const nearShip = unitLayer.findOwnedWarshipNear(hit.tileRef, 14);
+        if (nearShip) {
+          hud.setTooltip("Warship", "Click to select · Shift: add", cx, cy);
+          return;
+        }
+      }
+
       const owner = ownerID > 0 ? playerBySmallID.get(ownerID) : undefined;
       if (owner?.isSelf && hit.isLand) {
-        const near = unitLayer.findOwnedUpgradableNear(hit.tileRef, 8);
+        const near = unitLayer.findOwnedStructureNear(hit.tileRef, 9);
         if (near) {
-          hud.setTooltip(`Upgrade ${near.type} L${near.level + 1}`, terrain, cx, cy);
+          hud.setTooltip(`${near.type} L${near.level}`, "Click: manage / demolish", cx, cy);
           return;
         }
       }
 
       if (owner) {
-        hud.setTooltip(owner.displayName, `${terrain} · R-click boat`, cx, cy);
+        hud.setTooltip(owner.displayName, `${terrain} · ${boatMode ? "Tap: boat" : "R-click boat"}`, cx, cy);
       } else {
         hud.setTooltip(terrain, hit.isLand ? "Unclaimed" : "R-click move ship", cx, cy);
       }
@@ -470,10 +655,24 @@ const interaction = new GlobeInteraction(
     onKeyShortcut: (key) => {
       const k = key.toLowerCase();
       if (k === "r") scene.resetCamera();
-      if (k === "escape" && pendingBuild) setBuildMode(null);
+      if (k === "h" && isPlaying) focusHome();
+      if (k === "q" && isPlaying) hud.toggleChat();
+      if (k === "b" && isPlaying && !latestHud?.inSpawnPhase) setBoatMode(!boatMode);
+      if ((k === "delete" || k === "backspace") && isPlaying && selectedUnit) {
+        activeTransport.sendIntent({ type: "delete_unit", unitId: selectedUnit.id });
+        hud.showInfo(`Demolishing ${selectedUnit.type}…`);
+        clearSelection();
+      }
+      if (k === "escape") {
+        if (pendingBuild) setBuildMode(null);
+        else if (boatMode) setBoatMode(false);
+        else clearSelection();
+      }
       if (isPlaying && latestHud && !latestHud.inSpawnPhase && KEY_TO_BUILD[k]) {
         const target = KEY_TO_BUILD[k];
-        setBuildMode(pendingBuild === target ? null : target);
+        if (!latestHud.disabledUnits.includes(target)) {
+          setBuildMode(pendingBuild === target ? null : target);
+        }
       }
       if (k === "c") {
         settings.showClouds = !settings.showClouds;

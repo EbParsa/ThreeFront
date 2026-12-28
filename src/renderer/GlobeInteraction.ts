@@ -12,7 +12,7 @@ export interface GlobeHit {
 }
 
 export interface InteractionHandlers {
-  onClick: (hit: GlobeHit, button: number) => void;
+  onClick: (hit: GlobeHit, button: number, shiftKey: boolean) => void;
   onHover: (hit: GlobeHit | null, clientX: number, clientY: number) => void;
   onKeyShortcut?: (key: string) => void;
 }
@@ -95,7 +95,7 @@ export class GlobeInteraction {
     // Ignore orbit drags
     if (dist > 5) return;
     const hit = this.pick(e.clientX, e.clientY);
-    if (hit) this.handlers.onClick(hit, this.downButton);
+    if (hit) this.handlers.onClick(hit, this.downButton, e.shiftKey);
   };
 
   private onPointerMove = (e: PointerEvent): void => {

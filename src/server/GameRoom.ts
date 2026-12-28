@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   clampRoomConfig,
   DEFAULT_ROOM_CONFIG,
+  isValidWireIntent,
   MAX_INTENTS_PER_SEC,
   PROTOCOL_VERSION,
   sanitizeUsername,
@@ -33,6 +34,7 @@ export class GameRoom extends DurableObject {
   private gameStart: WireGameStart | null = null;
   private turnNumber = 0;
   private pendingIntents: WireIntent[] = [];
+  private winnerName: string | null = null;
   private lastActivityMs = Date.now();
   private loaded = false;
   private readonly limiter = new SlidingWindowLimiter(MAX_INTENTS_PER_SEC, 1000);
@@ -67,22 +69,33 @@ export class GameRoom extends DurableObject {
           this.roomCode = v;
           break;
         case "status":
-          this.status = v as RoomStatus;
+          this.status = v === "playing" || v === "ended" ? v : "lobby";
           break;
         case "hostClientID":
           this.hostClientID = v;
           break;
         case "config":
-          this.config = clampRoomConfig(DEFAULT_ROOM_CONFIG, JSON.parse(v));
+          try {
+            this.config = clampRoomConfig(DEFAULT_ROOM_CONFIG, JSON.parse(v));
+          } catch {
+            this.config = { ...DEFAULT_ROOM_CONFIG };
+          }
           break;
         case "players":
-          this.players = JSON.parse(v);
+          try {
+            this.players = JSON.parse(v);
+          } catch {
+            this.players = [];
+          }
           break;
         case "gameStart":
           this.gameStart = v ? JSON.parse(v) : null;
           break;
         case "turnNumber":
           this.turnNumber = Number(v) || 0;
+          break;
+        case "winnerName":
+          this.winnerName = v || null;
           break;
         case "lastActivityMs":
           this.lastActivityMs = Number(v) || Date.now();
@@ -116,6 +129,7 @@ export class GameRoom extends DurableObject {
     this.saveMeta("players", JSON.stringify(this.players));
     this.saveMeta("gameStart", this.gameStart ? JSON.stringify(this.gameStart) : "");
     this.saveMeta("turnNumber", String(this.turnNumber));
+    this.saveMeta("winnerName", this.winnerName ?? "");
     this.saveMeta("lastActivityMs", String(this.lastActivityMs));
   }
 
@@ -127,6 +141,7 @@ export class GameRoom extends DurableObject {
       config: { ...this.config },
       players: this.players.map((p) => ({ ...p })),
       currentTick: this.turnNumber,
+      winnerName: this.winnerName,
     };
   }
 
@@ -185,17 +200,27 @@ export class GameRoom extends DurableObject {
     this.loadState();
     this.lastActivityMs = Date.now();
 
-    let msg: ClientToServerMsg;
+    let parsed: unknown;
     try {
       const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-      msg = JSON.parse(text) as ClientToServerMsg;
+      parsed = JSON.parse(text);
     } catch {
       this.send(ws, { type: "error", code: "BAD_MESSAGE", message: "Invalid JSON message." });
       return;
     }
 
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      this.send(ws, { type: "error", code: "BAD_MESSAGE", message: "Message must be a JSON object." });
+      return;
+    }
+    const msg = parsed as ClientToServerMsg;
+    if (typeof (msg as { type?: unknown }).type !== "string") {
+      this.send(ws, { type: "error", code: "BAD_MESSAGE", message: "Missing message type." });
+      return;
+    }
+
     if (msg.type === "ping") {
-      this.send(ws, { type: "pong", t: msg.t });
+      this.send(ws, { type: "pong", t: typeof msg.t === "number" ? msg.t : Date.now() });
       return;
     }
 
@@ -220,7 +245,7 @@ export class GameRoom extends DurableObject {
       let player = this.players.find((p) => p.clientID === clientID);
 
       if (player) {
-        // Rejoin existing seat (works both in lobby and mid-match!)
+        // Rejoin existing seat (works in lobby, mid-match, and ended screen)
         player.connected = true;
         if (this.status === "lobby") player.username = username;
         ws.serializeAttachment({ clientID } satisfies SocketAttachment);
@@ -293,6 +318,7 @@ export class GameRoom extends DurableObject {
         this.send(ws, { type: "error", code: "UNAUTHORIZED", message: "Only the host can change room settings." });
         return;
       }
+      if (!msg.config || typeof msg.config !== "object") return;
       this.config = clampRoomConfig(this.config, msg.config);
       if (this.config.gameMode === "Teams") {
         this.players.forEach((p, idx) => {
@@ -331,6 +357,7 @@ export class GameRoom extends DurableObject {
       }
       this.status = "playing";
       this.turnNumber = 0;
+      this.winnerName = null;
       this.pendingIntents = [];
       this.ctx.storage.sql.exec(`DELETE FROM turns`);
 
@@ -357,6 +384,40 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    if (msg.type === "match_ended") {
+      if (this.status !== "playing") return;
+      if (clientID !== this.hostClientID && this.turnNumber < 20) return;
+      this.status = "ended";
+      this.winnerName = sanitizeUsername(msg.winnerName);
+      this.pendingIntents = [];
+      await this.ctx.storage.deleteAlarm();
+      this.persistState();
+      const state = this.roomStatePayload();
+      this.broadcast({ type: "match_ended", winnerName: this.winnerName, state });
+      this.broadcast({ type: "room_state", state });
+      return;
+    }
+
+    if (msg.type === "return_to_lobby") {
+      if (clientID !== this.hostClientID) {
+        this.send(ws, { type: "error", code: "UNAUTHORIZED", message: "Only the host can return to lobby." });
+        return;
+      }
+      if (this.status === "lobby") return;
+      this.status = "lobby";
+      this.gameStart = null;
+      this.turnNumber = 0;
+      this.winnerName = null;
+      this.pendingIntents = [];
+      this.ctx.storage.sql.exec(`DELETE FROM turns`);
+      await this.ctx.storage.deleteAlarm();
+      // Keep only currently connected players when re-entering lobby
+      this.players = this.players.filter((p) => p.connected);
+      this.persistState();
+      this.broadcast({ type: "room_state", state: this.roomStatePayload() });
+      return;
+    }
+
     if (msg.type === "intent") {
       if (this.status !== "playing") return;
       if (!this.limiter.allow(clientID)) {
@@ -367,11 +428,11 @@ export class GameRoom extends DurableObject {
         });
         return;
       }
-      // Stamp server-authenticated clientID to prevent spoofing
-      if (!msg.intent || typeof msg.intent.type !== "string") {
-        this.send(ws, { type: "error", code: "BAD_MESSAGE", message: "Invalid intent." });
+      if (!isValidWireIntent(msg.intent)) {
+        this.send(ws, { type: "error", code: "BAD_MESSAGE", message: "Invalid or unsupported intent." });
         return;
       }
+      // Stamp server-authenticated clientID to prevent spoofing
       this.pendingIntents.push({
         ...(msg.intent as WireIntent),
         clientID,
@@ -422,11 +483,15 @@ export class GameRoom extends DurableObject {
 
   async alarm(): Promise<void> {
     this.loadState();
-    if (this.status !== "playing") return;
+    if (this.status !== "playing") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
 
     const anyConnected = this.ctx.getWebSockets().length > 0;
     if (!anyConnected && Date.now() - this.lastActivityMs > IDLE_STOP_MS) {
       // Stop ticking so the Durable Object hibernates cleanly at $0 idle cost
+      await this.ctx.storage.deleteAlarm();
       return;
     }
 

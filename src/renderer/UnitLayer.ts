@@ -132,6 +132,7 @@ export class UnitLayer {
   private mapWidth = 1024;
   private mapHeight = 512;
   private tracked = new Map<number, TrackedUnit>();
+  private selectedWarshipIDs = new Set<number>();
   private readonly radius = EARTH_RADIUS * 1.003;
 
   private readonly dummy = new THREE.Object3D();
@@ -306,6 +307,91 @@ export class UnitLayer {
     return ids;
   }
 
+  public getSelectedWarshipIDs(): number[] {
+    const alive: number[] = [];
+    for (const id of this.selectedWarshipIDs) {
+      const e = this.tracked.get(id);
+      if (e && e.data.isSelf && e.data.type === "Warship") alive.push(id);
+      else this.selectedWarshipIDs.delete(id);
+    }
+    return alive;
+  }
+
+  public setSelectedWarships(ids: number[]): void {
+    this.selectedWarshipIDs = new Set(ids);
+  }
+
+  public toggleSelectedWarship(id: number): void {
+    if (this.selectedWarshipIDs.has(id)) this.selectedWarshipIDs.delete(id);
+    else this.selectedWarshipIDs.add(id);
+  }
+
+  public clearSelectedWarships(): void {
+    this.selectedWarshipIDs.clear();
+  }
+
+  public findOwnedStructureNear(
+    tileRef: number,
+    maxDist = 8,
+  ): UnitSummary | null {
+    const tx = tileRef % this.mapWidth;
+    const ty = (tileRef / this.mapWidth) | 0;
+    const w = this.mapWidth;
+    let best: UnitSummary | null = null;
+    let bestD2 = maxDist * maxDist;
+    const structureKinds = new Set<UnitKind>([
+      "City", "DefensePost", "Port", "Factory", "MissileSilo", "SAMLauncher",
+    ]);
+    for (const entry of this.tracked.values()) {
+      const u = entry.data;
+      if (!u.isSelf || !structureKinds.has(u.type)) continue;
+      const ux = u.tile % w;
+      const uy = (u.tile / w) | 0;
+      let dx = Math.abs(ux - tx);
+      if (w - dx < dx) dx = w - dx;
+      const dy = uy - ty;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  public findOwnedWarshipNear(tileRef: number, maxDist = 14): UnitSummary | null {
+    const tx = tileRef % this.mapWidth;
+    const ty = (tileRef / this.mapWidth) | 0;
+    const w = this.mapWidth;
+    let best: UnitSummary | null = null;
+    let bestD2 = maxDist * maxDist;
+    for (const entry of this.tracked.values()) {
+      const u = entry.data;
+      if (!u.isSelf || u.type !== "Warship") continue;
+      const ux = u.tile % w;
+      const uy = (u.tile / w) | 0;
+      let dx = Math.abs(ux - tx);
+      if (w - dx < dx) dx = w - dx;
+      const dy = uy - ty;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  public getOwnedTransportShips(): UnitSummary[] {
+    const out: UnitSummary[] = [];
+    for (const entry of this.tracked.values()) {
+      if (entry.data.isSelf && entry.data.type === "TransportShip") {
+        out.push(entry.data);
+      }
+    }
+    return out;
+  }
+
   public update(
     dt: number,
     camera: THREE.PerspectiveCamera,
@@ -373,6 +459,9 @@ export class UnitLayer {
           mesh.setMatrixAt(idx, this.dummy.matrix);
           if (u.type === "TradeShip") {
             mesh.setColorAt(idx, this.goldColor);
+          } else if (u.type === "Warship" && this.selectedWarshipIDs.has(u.id)) {
+            this.tmpColor.setHex(0xfef08a);
+            mesh.setColorAt(idx, this.tmpColor);
           } else if (u.type === "AtomBomb" || u.type === "HydrogenBomb" || u.type === "MIRV" || u.type === "MIRVWarhead") {
             mesh.setColorAt(idx, this.nukeColor);
           } else {
@@ -415,7 +504,10 @@ export class UnitLayer {
 
       const badge = entry.el.querySelector(".unit-badge") as HTMLSpanElement;
       if (u.type === "TransportShip") {
-        badge.textContent = fmtTroops(u.troops);
+        badge.textContent = u.isRetreating ? `↩${fmtTroops(u.troops)}` : fmtTroops(u.troops);
+        badge.style.display = "inline";
+      } else if ((u.type === "MissileSilo" || u.type === "SAMLauncher") && u.isSelf && u.cooldownTicks > 0) {
+        badge.textContent = `${Math.ceil(u.cooldownTicks / 10)}s`;
         badge.style.display = "inline";
       } else if (UPGRADABLE_KINDS.has(u.type) && u.level > 1) {
         badge.textContent = String(u.level);
@@ -425,14 +517,17 @@ export class UnitLayer {
       }
 
       const markerColor =
-        u.type === "TradeShip"
-          ? "#fbbf24"
-          : AIR_KINDS.has(u.type) && u.type !== "SAMMissile"
-            ? "#ef4444"
-            : u.color;
+        u.type === "Warship" && this.selectedWarshipIDs.has(u.id)
+          ? "#fef08a"
+          : u.type === "TradeShip"
+            ? "#fbbf24"
+            : AIR_KINDS.has(u.type) && u.type !== "SAMMissile"
+              ? "#ef4444"
+              : u.color;
       entry.el.style.setProperty("--unit-color", markerColor);
       entry.el.classList.toggle("is-building", u.underConstruction);
       entry.el.classList.toggle("is-self", u.isSelf);
+      entry.el.classList.toggle("is-selected", u.type === "Warship" && this.selectedWarshipIDs.has(u.id));
 
       this.tmpProj.copy(this.tmpWorld).project(camera);
       if (this.tmpProj.z > 1) {
@@ -462,6 +557,7 @@ export class UnitLayer {
   public clear(): void {
     for (const entry of this.tracked.values()) entry.el?.remove();
     this.tracked.clear();
+    this.selectedWarshipIDs.clear();
     for (const mesh of Object.values(this.meshes)) mesh.count = 0;
   }
 

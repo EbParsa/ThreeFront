@@ -1,58 +1,58 @@
 # Deploying ThreeFront at \$0 Budget
 
-ThreeFront is built as a pure static Vite app (`dist/`) with a decoupled `GameTransport` interface (`src/transport/GameTransport.ts`).
+ThreeFront ships as a single Cloudflare Worker (`src/server/index.ts`) serving both static assets (`dist/`) and SQLite-backed Durable Object multiplayer rooms (`GameRoom`) via `wrangler.jsonc`.
 
-## 1. Local Play (Required — Don't Open `index.html` via `file://`)
-Browsers block ES modules, Web Workers, and `fetch()` when opening HTML files directly from disk. Run one of:
+## 1. Local Play (Solo)
+Browsers block ES modules, Web Workers, and `fetch()` on `file://` URLs. Run:
 
 ```bash
 npm install
 npm run dev      # dev server at http://localhost:5173
-# or:
-npm run build
-npm run preview  # production build at http://localhost:4173
 ```
 
-## 2. Static Deployment — Cloudflare Workers Builds (\$0, Recommended)
+## 2. Local Multiplayer Test (`wrangler dev`)
+To test real WebSockets + SQLite Durable Objects locally before deploying:
+
+```bash
+npm run build
+npx wrangler dev
+```
+
+- Check health: `GET http://127.0.0.1:8787/api/health` → `{ "ok": true, "protocolVersion": 2 }`
+- Open `http://127.0.0.1:8787` in a normal window, create a room, copy the `/?room=XXXXXX` link, and open it in an **Incognito** window (so each player gets a distinct `localStorage` seat ID).
+
+## 3. Production Deploy — Cloudflare Workers Builds (\$0, Recommended)
 
 ### Option A: Git Integration via Workers Builds (`wrangler.jsonc`)
 1. Push this repository (including `wrangler.jsonc`) to GitHub / GitLab.
 2. Open **Cloudflare Dashboard → Workers & Pages → Create → Connect to Git**.
-3. Select the repository and configure:
+3. Configure:
    - **Project name:** `threefront` *(must match `"name"` in `wrangler.jsonc`)*
    - **Build command:** `npm run build`
    - **Deploy command:** `npx wrangler deploy`
    - **Preview command:** `npx wrangler preview`
-   - **Path (Root directory):** `/` *(leave at repo root — **not** `/dist`)*
+   - **Path (Root directory):** `/` *(repo root — **not** `/dist`)*
    - **Environment variables:** none needed
-4. Deploy. Cloudflare serves `dist/` (globe textures, `map.bin`, ES worker) globally over HTTPS for free, and keeps you on the same Worker for future Durable Objects multiplayer.
+4. Deploy. `run_worker_first: ["/ws/*", "/api/*"]` ensures static assets serve directly without burning Worker request quota, while `/ws/room/:code` routes straight to the SQLite `GameRoom` Durable Object (`new_sqlite_classes: ["GameRoom"]`).
 
-### Option B: Classic Cloudflare Pages
-1. Open **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**.
-2. Configure:
-   - **Build command:** `npm run build`
-   - **Build output directory:** `dist`
-   - **Root directory:** *(leave empty)*
-
-### Option C: Manual CLI Deploy (Wrangler)
+### Option B: Manual CLI Deploy
 ```bash
 npm run build
 npx wrangler deploy
 ```
 
-*(Because `vite.config.ts` uses `base: "./"`, the exact same `dist/` bundle also deploys unchanged to Vercel, Netlify, or GitHub Pages.)*
+> **Note:** Static-only hosts (Vercel, Netlify, GitHub Pages) can serve `dist/` for Solo play, but Multiplayer requires Cloudflare Workers + Durable Objects (or a custom backend implementing the same `src/shared/protocol.ts` WebSocket contract).
 
-## 3. Zero-Budget Multiplayer Roadmap (Cloudflare Workers + Durable Objects)
-
-### Verified Free Plan Limits (Reset Daily at 00:00 UTC)
-- **Storage backend:** SQLite-backed Durable Objects (included on Workers Free plan)
-- **Requests:** **100,000 requests / day** (includes HTTP requests, **every incoming WebSocket message**, and alarms)
-- **Compute duration:** **13,000 GB-seconds / day** (WebSocket Hibernation keeps idle sockets free of duration cost)
+## 4. Free-Tier Limits & Cost Safeguards
+Verified Cloudflare Workers Free Plan limits (reset daily at **00:00 UTC**):
+- **Storage backend:** SQLite-backed Durable Objects (`new_sqlite_classes`, free)
+- **Requests:** **100,000 / day** (HTTP + incoming WebSocket messages + alarms)
+- **Compute duration:** **13,000 GB-seconds / day** (WebSocket Hibernation keeps idle lobbies free)
 - **Storage:** **5 GB** total per account (**1 GB** per Durable Object)
 
-### Is It Usable for Real Multiplayer?
-- **Friends / small beta lobbies — YES:** `@openfront/engine` is deterministic lockstep, so clients run the simulation locally and only exchange tiny intents (`spawn`, `attack`, `boat`, `build_unit`, `upgrade_structure`). A 10-player match sending ~1 intent every 2 seconds uses ~3,000 incoming messages per 10-minute match (~25–30 matches/day for \$0).
-- **Large public OpenFront-scale traffic — NO:** Hundreds of concurrent 50-player lobbies will hit the 100k/day quota until 00:00 UTC reset. At that scale, upgrade to **Workers Paid (\$5/month)** or swap the relay server to a VPS/Docker host.
-
-### Architecture Seam
-Adding multiplayer only requires implementing `WsTransport implements GameTransport` in `src/transport/` and connecting it to a Durable Object room that collects player intents and broadcasts deterministic `Turn` batches. **`src/renderer/` and `src/ui/` stay unchanged.**
+Built-in protections in `GameRoom.ts`:
+- Stops the 10 Hz alarm immediately when a match ends (`match_ended` → `status: "ended"`).
+- Stops the alarm automatically after 10 minutes with zero connected sockets.
+- Per-client sliding-window rate limiter (`20 intents/sec`).
+- Strict `PROTOCOL_VERSION` check and `isValidWireIntent()` payload validation.
+- Client-side 150ms attack/move coalescing and automatic reconnect backoff.

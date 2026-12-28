@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { loadCloudTexture } from "./CloudLoader";
+import { tileToUv, uvToSpherePoint } from "./geoMath";
 import type { TerritoryTexture } from "./TerritoryTexture";
 
 export const EARTH_RADIUS = 1.65;
+const UP_VEC = new THREE.Vector3(0, 1, 0);
 
 const EARTH_VERT = /* glsl */ `
 out vec2 vUv;
@@ -112,6 +114,7 @@ void main() {
     uint raw = texelFetch(uTileState, coord, 0).r;
     uint owner = raw & 0x0FFFu;
     bool isFallout = (raw & 0x2000u) != 0u;
+    bool isDefenseBonus = (raw & 0x4000u) != 0u;
 
     if (owner > 0u) {
       vec3 rawPal = texelFetch(uPalette, ivec2(int(owner), 0), 0).rgb;
@@ -144,6 +147,12 @@ void main() {
       // Boost ownership clarity slightly at night
       float nightBoost = mix(1.0, 1.18, nightMask);
       color = mix(color, borderCol * nightBoost, clamp(borderAlpha, 0.0, 1.0));
+
+      // Subtle fortified cross-hatch / steel-blue tint for Defense Post bonus (bit 14)
+      if (isDefenseBonus && !isBorder) {
+        float hatch = step(0.84, fract((float(coord.x) + float(coord.y)) * 0.25));
+        color = mix(color, mix(pCol, vec3(0.82, 0.92, 1.0), 0.55), hatch * 0.34);
+      }
     }
 
     // Irradiated nuclear fallout tint directly from bit 13 of R16UI tileState
@@ -234,6 +243,8 @@ export class EarthGlobe {
   public readonly surfaceMesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   public readonly cloudMesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   public readonly atmosMesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+  private readonly previewRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  private readonly tmpPreviewPos = new THREE.Vector3();
 
   public cloudSource: "live" | "static" | "loading" = "loading";
   private texturesToDispose: THREE.Texture[] = [];
@@ -340,12 +351,50 @@ export class EarthGlobe {
       uniforms: {
         uSunDir: { value: this.sunDir.clone() },
         uDayNightEnabled: { value: showDayNight ? 1.0 : 0.0 },
-        uTime: { value: 0.0 },
       },
     });
     this.atmosMesh = new THREE.Mesh(atmosGeo, atmosMat);
     this.atmosMesh.name = "EarthAtmosphere";
     this.group.add(this.atmosMesh);
+
+    // Nuke blast-radius / SAM coverage preview ring
+    const ringGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xf87171,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.previewRing = new THREE.Mesh(ringGeo, ringMat);
+    this.previewRing.visible = false;
+    this.previewRing.name = "PreviewRing";
+    this.group.add(this.previewRing);
+  }
+
+  public setPreviewRing(
+    tileRef: number | null,
+    radiusTiles: number,
+    colorHex: number,
+    mapWidth: number,
+    mapHeight: number,
+  ): void {
+    if (tileRef === null || radiusTiles <= 0 || mapWidth <= 0) {
+      this.previewRing.visible = false;
+      return;
+    }
+    const x = tileRef % mapWidth;
+    const y = (tileRef / mapWidth) | 0;
+    const { u, v } = tileToUv(x, y, mapWidth, mapHeight);
+    uvToSpherePoint(u, v, 1, this.tmpPreviewPos).normalize();
+    // Convert equirectangular tile radius to approximate 3D chord radius on globe
+    const worldRadius = Math.max(0.025, (radiusTiles / mapWidth) * Math.PI * 2 * EARTH_RADIUS);
+    this.previewRing.position.copy(this.tmpPreviewPos).multiplyScalar(EARTH_RADIUS * 1.007);
+    this.previewRing.quaternion.setFromUnitVectors(UP_VEC, this.tmpPreviewPos);
+    this.previewRing.scale.setScalar(worldRadius);
+    this.previewRing.material.color.setHex(colorHex);
+    this.previewRing.visible = true;
   }
 
   public async initClouds(preferLive: boolean): Promise<"live" | "static"> {
@@ -405,6 +454,8 @@ export class EarthGlobe {
     this.cloudMesh.material.dispose();
     this.atmosMesh.geometry.dispose();
     this.atmosMesh.material.dispose();
+    this.previewRing.geometry.dispose();
+    this.previewRing.material.dispose();
     this.dummyStateTex.dispose();
     this.dummyPaletteTex.dispose();
     for (const t of this.texturesToDispose) t.dispose();

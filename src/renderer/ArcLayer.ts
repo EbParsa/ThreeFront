@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { UnitKind } from "../transport/GameTransport";
+import type { OutgoingAttackSummary, UnitKind } from "../transport/GameTransport";
 import { EARTH_RADIUS } from "./EarthGlobe";
 import { tileToUv, uvToSpherePoint } from "./geoMath";
 
@@ -33,6 +33,7 @@ export class ArcLayer {
   private mapHeight = 512;
   private arcs = new Map<number, ActiveArc>();
   private rings: ShockRing[] = [];
+  private attackLines = new Map<string, { line: THREE.Line; geo: THREE.BufferGeometry; mat: THREE.LineBasicMaterial }>();
   private readonly ringGeo = new THREE.RingGeometry(0.018, 0.028, 32);
 
   constructor() {
@@ -142,6 +143,80 @@ export class ArcLayer {
     });
   }
 
+  public addSamIntercept(tile: number, colorHex = "#38bdf8"): void {
+    const n = this.tileNormal(tile);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(colorHex).getHex(),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const mesh = new THREE.Mesh(this.ringGeo, mat);
+    mesh.position.copy(n).multiplyScalar(EARTH_RADIUS * 1.028);
+    mesh.quaternion.setFromUnitVectors(UP, n);
+    this.group.add(mesh);
+    this.rings.push({
+      mesh,
+      mat,
+      age: 0,
+      duration: 0.9,
+      maxScale: 2.6,
+    });
+  }
+
+  public updateAttackLines(attacks: OutgoingAttackSummary[]): void {
+    const seen = new Set<string>();
+    for (const a of attacks) {
+      if (a.sourceTile === null || a.targetTile === null || a.sourceTile === a.targetTile) continue;
+      seen.add(a.id);
+      const existing = this.attackLines.get(a.id);
+      if (existing) {
+        existing.mat.color.setHex(a.retreating ? 0x94a3b8 : 0x38bdf8);
+        continue;
+      }
+      const p0 = this.tileNormal(a.sourceTile);
+      const p1 = this.tileNormal(a.targetTile);
+      const dot = THREE.MathUtils.clamp(p0.dot(p1), -1, 1);
+      const angle = Math.acos(dot);
+      if (angle < 0.01) continue;
+      const segs = 16;
+      const positions = new Float32Array((segs + 1) * 3);
+      const tmp = new THREE.Vector3();
+      const maxAlt = Math.min(0.11, angle * 0.16 + 0.02);
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const s0 = Math.sin((1 - t) * angle) / Math.sin(angle);
+        const s1 = Math.sin(t * angle) / Math.sin(angle);
+        tmp.copy(p0).multiplyScalar(s0).addScaledVector(p1, s1).normalize();
+        const r = EARTH_RADIUS * 1.006 + Math.sin(t * Math.PI) * maxAlt;
+        positions[i * 3] = tmp.x * r;
+        positions[i * 3 + 1] = tmp.y * r;
+        positions[i * 3 + 2] = tmp.z * r;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: a.retreating ? 0x94a3b8 : 0x38bdf8,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      this.group.add(line);
+      this.attackLines.set(a.id, { line, geo, mat });
+    }
+    for (const [id, entry] of this.attackLines) {
+      if (!seen.has(id)) {
+        this.group.remove(entry.line);
+        entry.geo.dispose();
+        entry.mat.dispose();
+        this.attackLines.delete(id);
+      }
+    }
+  }
+
   public update(dt: number): void {
     for (const [id, arc] of this.arcs) {
       arc.age += dt;
@@ -184,6 +259,12 @@ export class ArcLayer {
       r.mat.dispose();
     }
     this.rings.length = 0;
+    for (const entry of this.attackLines.values()) {
+      this.group.remove(entry.line);
+      entry.geo.dispose();
+      entry.mat.dispose();
+    }
+    this.attackLines.clear();
   }
 
   public dispose(): void {

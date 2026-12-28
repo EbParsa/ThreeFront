@@ -1,3 +1,4 @@
+import { clampRoomConfig, DEFAULT_ROOM_CONFIG, type RoomConfig } from "../shared/protocol";
 import type { DifficultyKey } from "../transport/GameTransport";
 
 export interface UserSettings {
@@ -10,6 +11,7 @@ export interface UserSettings {
   showDayNight: boolean;
   liveClouds: boolean;
   sfxEnabled: boolean;
+  rules: RoomConfig;
 }
 
 const STORAGE_KEY = "threefront.settings.v1";
@@ -24,12 +26,13 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showDayNight: true,
   liveClouds: true,
   sfxEnabled: true,
+  rules: { ...DEFAULT_ROOM_CONFIG },
 };
 
 export function loadSettings(): UserSettings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return { ...DEFAULT_SETTINGS, rules: { ...DEFAULT_ROOM_CONFIG } };
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
     return {
       username: typeof parsed.username === "string" && parsed.username.trim()
@@ -52,9 +55,10 @@ export function loadSettings(): UserSettings {
       showDayNight: typeof parsed.showDayNight === "boolean" ? parsed.showDayNight : DEFAULT_SETTINGS.showDayNight,
       liveClouds: typeof parsed.liveClouds === "boolean" ? parsed.liveClouds : DEFAULT_SETTINGS.liveClouds,
       sfxEnabled: typeof parsed.sfxEnabled === "boolean" ? parsed.sfxEnabled : DEFAULT_SETTINGS.sfxEnabled,
+      rules: clampRoomConfig(DEFAULT_ROOM_CONFIG, parsed.rules ?? {}),
     };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, rules: { ...DEFAULT_ROOM_CONFIG } };
   }
 }
 

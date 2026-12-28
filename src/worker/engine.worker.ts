@@ -5,6 +5,7 @@ import {
   GameMapType,
   GameMode,
   GameType,
+  MessageType,
   PlayerType,
   UnitType,
 } from "@openfront/engine-api/game/GameTypes";
@@ -16,7 +17,16 @@ import {
 import type { MapFiles, MapManifest } from "@openfront/engine-api/game/MapFiles";
 import type { GameStartInfo, Intent } from "@openfront/engine-api/Schemas";
 import { createGameRunner, type GameRunner } from "@openfront/engine/GameRunner";
-import type { WireGameStart, WireIntent, WireTurn } from "../shared/protocol";
+import {
+  clampRoomConfig,
+  DEFAULT_ROOM_CONFIG,
+  formatRulesSummary,
+  type RoomConfig,
+  type WireGameStart,
+  type WireIntent,
+  type WireTurn,
+} from "../shared/protocol";
+import { formatQuickChatKey } from "../shared/quickChat";
 import {
   DEFAULT_BUILD_COSTS,
   type BuildableKind,
@@ -26,9 +36,11 @@ import {
   type HudSnapshot,
   type MapReadyInfo,
   type MatchConfig,
+  type OutgoingAttackSummary,
   type PlayerIntent,
   type PlayerSummary,
   type RailUpdate,
+  type TeamTotalSummary,
   type TileDeltaUpdate,
   type UnitKind,
   type UnitSummary,
@@ -42,9 +54,20 @@ const PALETTE = [
   "#c084fc", "#2dd4bf", "#fb923c", "#818cf8", "#facc15", "#34d399",
 ];
 
+const TEAM_COLORS: Record<string, string> = {
+  Red: "#ef4444",
+  Blue: "#3b82f6",
+  Yellow: "#eab308",
+  Green: "#22c55e",
+  Purple: "#a855f7",
+  Orange: "#f97316",
+  Teal: "#14b8a6",
+};
+
 const SELF_COLOR = "#38bdf8";
 
-function colorForSmallID(smallID: number, isSelf: boolean): string {
+function colorForPlayer(smallID: number, isSelf: boolean, team: string | null): string {
+  if (team && TEAM_COLORS[team]) return TEAM_COLORS[team];
   if (isSelf) return SELF_COLOR;
   return PALETTE[Math.abs(smallID) % PALETTE.length];
 }
@@ -78,6 +101,19 @@ const UNIT_KIND_BY_ENGINE: Partial<Record<UnitType, UnitKind>> = {
   [UnitType.Train]: "Train",
 };
 
+const BUILDABLE_BY_UNIT_TYPE: Partial<Record<UnitType, BuildableKind>> = {
+  [UnitType.City]: "City",
+  [UnitType.DefensePost]: "DefensePost",
+  [UnitType.Port]: "Port",
+  [UnitType.Factory]: "Factory",
+  [UnitType.Warship]: "Warship",
+  [UnitType.MissileSilo]: "MissileSilo",
+  [UnitType.SAMLauncher]: "SAMLauncher",
+  [UnitType.AtomBomb]: "AtomBomb",
+  [UnitType.HydrogenBomb]: "HydrogenBomb",
+  [UnitType.MIRV]: "MIRV",
+};
+
 const NUKE_TYPES = new Set<UnitKind>([
   "AtomBomb",
   "HydrogenBomb",
@@ -99,6 +135,17 @@ function toEngineUnitType(kind: BuildableKind): UnitType {
     case "HydrogenBomb": return UnitType.HydrogenBomb;
     case "MIRV": return UnitType.MIRV;
   }
+}
+
+function disabledUnitsFromRules(rules: RoomConfig): UnitType[] {
+  const out: UnitType[] = [];
+  if (rules.disableNukes) {
+    out.push(UnitType.MissileSilo, UnitType.AtomBomb, UnitType.HydrogenBomb, UnitType.MIRV);
+  }
+  if (rules.disableSams) {
+    out.push(UnitType.SAMLauncher);
+  }
+  return out;
 }
 
 export type WorkerInbound =
@@ -146,6 +193,14 @@ let lastHudPushTick = -1;
 let turnNumber = 0;
 let knownLaunches = new Set<number>();
 let catchingUp = false;
+let activeRules: RoomConfig = { ...DEFAULT_ROOM_CONFIG };
+let disabledBuildables: BuildableKind[] = [];
+let rulesSummary: string[] = [];
+
+// Lockstep startup turn buffer (prevents dropping early turns while fetchMapFiles awaits!)
+let lockstepInitializing = false;
+let bufferedServerTurns: WireTurn[] = [];
+let lastAppliedServerTurn = -1;
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -160,6 +215,9 @@ function stopLoop(): void {
   }
   runner = null;
   pendingIntents = [];
+  bufferedServerTurns = [];
+  lockstepInitializing = false;
+  lastAppliedServerTurn = -1;
   playerMap.clear();
   smallIDToPlayerID.clear();
   knownLaunches.clear();
@@ -176,6 +234,7 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
   const smallID = pu.smallID ?? existing?.smallID ?? 0;
   const clientID = pu.clientID !== undefined ? pu.clientID : (existing?.clientID ?? null);
   const isSelf = clientID === selfClientID;
+  const team = pu.team !== undefined ? pu.team : (existing?.team ?? null);
   const isHuman =
     pu.playerType !== undefined
       ? pu.playerType === PlayerType.Human
@@ -187,14 +246,16 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
     clientID,
     name: pu.name ?? existing?.name ?? "Nation",
     displayName: pu.displayName ?? existing?.displayName ?? pu.name ?? "Nation",
-    team: pu.team !== undefined ? pu.team : (existing?.team ?? null),
+    team,
     isHuman,
     isSelf,
     isAlive: pu.isAlive ?? existing?.isAlive ?? true,
     isTraitor: pu.isTraitor ?? existing?.isTraitor ?? false,
     isDisconnected: pu.isDisconnected ?? existing?.isDisconnected ?? false,
     hasSpawned: pu.hasSpawned ?? existing?.hasSpawned ?? false,
-    color: existing?.color ?? colorForSmallID(smallID, isSelf),
+    color: team && TEAM_COLORS[team]
+      ? TEAM_COLORS[team]
+      : (existing?.color ?? colorForPlayer(smallID, isSelf, team)),
     tilesOwned: pu.tilesOwned ?? existing?.tilesOwned ?? 0,
     areaUnitsOwned: existing?.areaUnitsOwned ?? 0,
     troops: pu.troops ?? existing?.troops ?? 0,
@@ -316,7 +377,34 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
     const chats = gu.updates[GameUpdateType.DisplayChatEvent];
     if (chats) {
       for (const c of chats) {
-        events.push({ kind: "quick_chat", fromName: c.key, text: c.key });
+        const sender = c.playerID ? playerMap.get(smallIDToPlayerID.get(c.playerID) ?? "") : undefined;
+        events.push({
+          kind: "quick_chat",
+          fromName: sender?.displayName ?? "Commander",
+          text: formatQuickChatKey(c.key),
+        });
+      }
+    }
+    const displayEvents = gu.updates[GameUpdateType.DisplayEvent];
+    if (displayEvents) {
+      for (const de of displayEvents) {
+        if (de.messageType === MessageType.SAM_HIT) {
+          const ownerPID = de.playerID ? smallIDToPlayerID.get(de.playerID) : undefined;
+          const unitTile =
+            de.unitID !== undefined && runner ? runner.game.unit(de.unitID)?.tile() : undefined;
+          const fallbackTile =
+            ownerPID && runner
+              ? runner.game
+                  .players()
+                  .find((p) => p.id() === ownerPID)
+                  ?.units(UnitType.SAMLauncher)[0]
+                  ?.tile()
+              : undefined;
+          const tile = unitTile ?? fallbackTile;
+          if (tile !== undefined) {
+            events.push({ kind: "sam_intercept", tile, color: "#38bdf8" });
+          }
+        }
       }
     }
   }
@@ -342,43 +430,112 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
   if (!catchingUp && (important || gu.tick - lastHudPushTick >= 2)) {
     lastHudPushTick = gu.tick;
     let selfEmbargoes = new Set<string>();
+    let outgoingAttacks: OutgoingAttackSummary[] = [];
+    let siloReadyCount = 0;
+    let siloTotalCount = 0;
+    let siloNextReadySec = 0;
+    let nukeRadii = { AtomBomb: 24, HydrogenBomb: 55, MIRV: 20 };
+    let samRange = 75;
+    let buildCosts: BuildCosts = { ...DEFAULT_BUILD_COSTS };
+
     if (runner) {
+      const cfg = runner.game.config();
+      nukeRadii = {
+        AtomBomb: cfg.nukeMagnitudes(UnitType.AtomBomb).outer,
+        HydrogenBomb: cfg.nukeMagnitudes(UnitType.HydrogenBomb).outer,
+        MIRV: cfg.nukeMagnitudes(UnitType.MIRVWarhead).outer,
+      };
+      samRange = cfg.defaultSamRange();
+
       const epList = runner.game.players();
       for (const ep of epList) {
         const s = playerMap.get(ep.id());
         if (s) s.areaUnitsOwned = ep.areaUnitsOwned();
         if (ep.clientID() === selfClientID) {
           selfEmbargoes = new Set(ep.getEmbargoes().map((t) => t.target.id()));
+
+          buildCosts = {
+            City: Number(cfg.unitInfo(UnitType.City).cost(runner.game, ep)),
+            DefensePost: Number(cfg.unitInfo(UnitType.DefensePost).cost(runner.game, ep)),
+            Port: Number(cfg.unitInfo(UnitType.Port).cost(runner.game, ep)),
+            Factory: Number(cfg.unitInfo(UnitType.Factory).cost(runner.game, ep)),
+            Warship: Number(cfg.unitInfo(UnitType.Warship).cost(runner.game, ep)),
+            MissileSilo: Number(cfg.unitInfo(UnitType.MissileSilo).cost(runner.game, ep)),
+            SAMLauncher: Number(cfg.unitInfo(UnitType.SAMLauncher).cost(runner.game, ep)),
+            AtomBomb: Number(cfg.unitInfo(UnitType.AtomBomb).cost(runner.game, ep)),
+            HydrogenBomb: Number(cfg.unitInfo(UnitType.HydrogenBomb).cost(runner.game, ep)),
+            MIRV: Number(cfg.unitInfo(UnitType.MIRV).cost(runner.game, ep)),
+          };
+
+          const silos = ep.units(UnitType.MissileSilo).filter((u) => u.isActive() && !u.isUnderConstruction());
+          siloTotalCount = silos.length;
+          let minCdTicks = Infinity;
+          for (const silo of silos) {
+            if (!silo.isInCooldown()) siloReadyCount++;
+            else {
+              const q = silo.missileTimerQueue();
+              const nextTick = q.length > 0 ? q[0] : runner.game.ticks() + 10;
+              const left = Math.max(0, nextTick - runner.game.ticks());
+              if (left < minCdTicks) minCdTicks = left;
+            }
+          }
+          if (siloTotalCount > 0 && siloReadyCount === 0 && Number.isFinite(minCdTicks)) {
+            siloNextReadySec = Math.max(1, Math.ceil(minCdTicks / 10));
+          }
+
+          outgoingAttacks = ep
+            .outgoingAttacks()
+            .filter((a) => a.isActive())
+            .map((a) => {
+              const tgt = a.target();
+              const isPlayer = tgt.isPlayer();
+              const tSummary = isPlayer ? playerMap.get(tgt.id()) : undefined;
+              const borders = a.clusteredPositions();
+              return {
+                id: a.id(),
+                targetSmallID: isPlayer ? tgt.smallID() : 0,
+                targetName: isPlayer ? (tSummary?.displayName ?? tgt.displayName()) : "Wilderness",
+                targetColor: isPlayer ? (tSummary?.color ?? "#94a3b8") : "#cbd5e1",
+                troops: a.troops(),
+                retreating: a.retreating(),
+                sourceTile: a.sourceTile() ?? (ep.units()[0]?.tile() ?? null),
+                targetTile: borders[0] ?? null,
+              };
+            });
         }
       }
     }
+
     for (const s of playerMap.values()) {
       s.embargoedBySelf = selfEmbargoes.has(s.id);
     }
+
     const all = Array.from(playerMap.values());
     const selfPlayer = all.find((p) => p.isSelf) ?? null;
     const totalLandAreaUnits = runner
       ? Math.max(1, runner.game.totalWeightedLandUnits() - runner.game.falloutWeightedLandUnits())
       : totalLandTiles * 10000;
 
-    let buildCosts: BuildCosts = { ...DEFAULT_BUILD_COSTS };
-    if (runner && selfPlayer) {
-      const ep = runner.game.players().find((p) => p.id() === selfPlayer.id);
-      if (ep) {
-        const cfg = runner.game.config();
-        buildCosts = {
-          City: Number(cfg.unitInfo(UnitType.City).cost(runner.game, ep)),
-          DefensePost: Number(cfg.unitInfo(UnitType.DefensePost).cost(runner.game, ep)),
-          Port: Number(cfg.unitInfo(UnitType.Port).cost(runner.game, ep)),
-          Factory: Number(cfg.unitInfo(UnitType.Factory).cost(runner.game, ep)),
-          Warship: Number(cfg.unitInfo(UnitType.Warship).cost(runner.game, ep)),
-          MissileSilo: Number(cfg.unitInfo(UnitType.MissileSilo).cost(runner.game, ep)),
-          SAMLauncher: Number(cfg.unitInfo(UnitType.SAMLauncher).cost(runner.game, ep)),
-          AtomBomb: Number(cfg.unitInfo(UnitType.AtomBomb).cost(runner.game, ep)),
-          HydrogenBomb: Number(cfg.unitInfo(UnitType.HydrogenBomb).cost(runner.game, ep)),
-          MIRV: Number(cfg.unitInfo(UnitType.MIRV).cost(runner.game, ep)),
-        };
+    // Aggregate team totals when in Teams mode
+    const teamTotals: TeamTotalSummary[] = [];
+    if (activeRules.gameMode === "Teams") {
+      const byTeam = new Map<string, TeamTotalSummary>();
+      for (const p of all) {
+        if (!p.team || !p.isAlive) continue;
+        let t = byTeam.get(p.team);
+        if (!t) {
+          t = {
+            team: p.team,
+            color: TEAM_COLORS[p.team] ?? p.color,
+            areaUnits: 0,
+            memberCount: 0,
+          };
+          byTeam.set(p.team, t);
+        }
+        t.areaUnits += p.areaUnitsOwned;
+        t.memberCount++;
       }
+      teamTotals.push(...Array.from(byTeam.values()).sort((a, b) => b.areaUnits - a.areaUnits));
     }
 
     post({
@@ -391,6 +548,15 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         totalLandTiles,
         totalLandAreaUnits,
         buildCosts,
+        disabledUnits: disabledBuildables,
+        siloReadyCount,
+        siloTotalCount,
+        siloNextReadySec,
+        nukeRadii,
+        samRange,
+        rulesSummary,
+        outgoingAttacks,
+        teamTotals,
         self: selfPlayer ? { ...selfPlayer } : null,
         players: all
           .filter((p) => p.isAlive || p.isSelf)
@@ -412,6 +578,12 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
       const owner = u.owner();
       const summary = playerMap.get(owner.id());
       const targetTile = u.targetTile() ?? null;
+      const tState = u.type() === UnitType.TransportShip ? u.transportShipState() : undefined;
+      const mq =
+        u.isInCooldown() && (u.type() === UnitType.MissileSilo || u.type() === UnitType.SAMLauncher)
+          ? u.missileTimerQueue()
+          : [];
+      const cdTicks = mq.length > 0 ? Math.max(0, mq[0] - runner.game.ticks()) : 0;
       outUnits.push({
         id: u.id(),
         type: kind,
@@ -424,6 +596,8 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         level: u.level(),
         underConstruction: u.isUnderConstruction(),
         troops: u.troops(),
+        cooldownTicks: cdTicks,
+        isRetreating: tState?.isRetreating,
       });
 
       if (NUKE_TYPES.has(kind) && targetTile !== null) {
@@ -492,10 +666,62 @@ async function fetchMapFiles(baseUrl: string): Promise<MapFiles> {
   };
 }
 
+function buildEngineConfig(rules: RoomConfig, gameType: GameType): GameStartInfo["config"] {
+  const isTeams = rules.gameMode === "Teams";
+  const disabled = disabledUnitsFromRules(rules);
+  return {
+    gameMap: GameMapType.World,
+    gameMapSize: GameMapSize.Normal,
+    gameType,
+    gameMode: isTeams ? GameMode.Team : GameMode.FFA,
+    playerTeams: isTeams ? rules.teamCount : 0,
+    difficulty: mapDifficulty(rules.difficulty),
+    donateGold: true,
+    donateTroops: true,
+    disableAlliances: rules.disableAlliances,
+    disabledUnits: disabled,
+    nations: rules.nationCount > 0 ? rules.nationCount : "disabled",
+    bots: rules.botCount,
+    infiniteGold: rules.infiniteGold,
+    infiniteTroops: rules.infiniteTroops,
+    instantBuild: rules.instantBuild,
+    randomSpawn: rules.randomSpawn,
+    waterNukes: rules.waterNukes,
+    winThresholdTenths: Math.round(rules.winThresholdPct * 10),
+    goldMultiplier: rules.goldMultiplier !== 1 ? rules.goldMultiplier : undefined,
+    startingGold: rules.startingGold > 0 ? rules.startingGold : undefined,
+    spawnImmunityDuration: rules.peaceTimeSec > 0 ? rules.peaceTimeSec * 10 : undefined,
+    doomsdayClock: rules.doomsdayEnabled
+      ? { enabled: true, speed: rules.doomsdaySpeed }
+      : undefined,
+    overtime: rules.overtimeEnabled
+      ? { enabled: true, startMinutes: rules.overtimeStartMin }
+      : undefined,
+  };
+}
+
+function applyRuleMetadata(rules: RoomConfig): void {
+  activeRules = { ...rules };
+  disabledBuildables = disabledUnitsFromRules(rules)
+    .map((u) => BUILDABLE_BY_UNIT_TYPE[u])
+    .filter((k): k is BuildableKind => k !== undefined);
+  rulesSummary = formatRulesSummary(rules);
+}
+
 async function startLocalMatch(config: MatchConfig, baseUrl: string): Promise<void> {
   stopLoop();
   mode = "local";
   selfClientID = LOCAL_SELF_CLIENT_ID;
+  const rules = clampRoomConfig(DEFAULT_ROOM_CONFIG, {
+    ...(config.rules ?? {}),
+    difficulty: config.difficulty,
+    botCount: config.botCount,
+    nationCount: config.nationCount,
+    gameMode: config.gameMode ?? config.rules?.gameMode ?? "FFA",
+    teamCount: config.teamCount ?? config.rules?.teamCount ?? 2,
+  });
+  applyRuleMetadata(rules);
+
   const mapFiles = await fetchMapFiles(baseUrl);
   mapWidth = mapFiles.manifest.map.width;
   mapHeight = mapFiles.manifest.map.height;
@@ -510,28 +736,11 @@ async function startLocalMatch(config: MatchConfig, baseUrl: string): Promise<vo
     [terrainCopy.buffer],
   );
 
-  const isTeams = config.gameMode === "Teams";
+  const isTeams = rules.gameMode === "Teams";
   const gameStart: GameStartInfo = {
     gameID: `tf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     lobbyCreatedAt: Date.now(),
-    config: {
-      gameMap: GameMapType.World,
-      gameMapSize: GameMapSize.Normal,
-      gameType: GameType.Singleplayer,
-      gameMode: isTeams ? GameMode.Team : GameMode.FFA,
-      playerTeams: isTeams ? (config.teamCount ?? 2) : 0,
-      difficulty: mapDifficulty(config.difficulty),
-      donateGold: true,
-      donateTroops: true,
-      disableAlliances: false,
-      disabledUnits: [], // Phase 3B: full OpenFront gameplay parity!
-      nations: config.nationCount > 0 ? config.nationCount : "disabled",
-      bots: config.botCount,
-      infiniteGold: false,
-      infiniteTroops: false,
-      instantBuild: false,
-      randomSpawn: false,
-    },
+    config: buildEngineConfig(rules, GameType.Singleplayer),
     players: [
       {
         clientID: selfClientID,
@@ -560,6 +769,17 @@ async function startLocalMatch(config: MatchConfig, baseUrl: string): Promise<vo
   }, TICK_MS);
 }
 
+function executeServerTurn(turn: WireTurn): void {
+  if (!runner) return;
+  if (turn.turnNumber <= lastAppliedServerTurn) return;
+  lastAppliedServerTurn = turn.turnNumber;
+  runner.addTurn({
+    turnNumber: turn.turnNumber,
+    intents: turn.intents as unknown as ClientIntent[],
+  });
+  runner.executeNextTick(1);
+}
+
 async function startLockstepMatch(
   clientID: string,
   wireStart: WireGameStart,
@@ -569,6 +789,12 @@ async function startLockstepMatch(
   stopLoop();
   mode = "lockstep";
   selfClientID = clientID;
+  lockstepInitializing = true;
+  bufferedServerTurns = [];
+
+  const rules = clampRoomConfig(DEFAULT_ROOM_CONFIG, wireStart.config);
+  applyRuleMetadata(rules);
+
   const mapFiles = await fetchMapFiles(baseUrl);
   mapWidth = mapFiles.manifest.map.width;
   mapHeight = mapFiles.manifest.map.height;
@@ -583,28 +809,11 @@ async function startLockstepMatch(
     [terrainCopy.buffer],
   );
 
-  const isTeams = wireStart.config.gameMode === "Teams";
+  const isTeams = rules.gameMode === "Teams";
   const gameStart: GameStartInfo = {
     gameID: wireStart.gameID,
     lobbyCreatedAt: wireStart.lobbyCreatedAt,
-    config: {
-      gameMap: GameMapType.World,
-      gameMapSize: GameMapSize.Normal,
-      gameType: GameType.Private,
-      gameMode: isTeams ? GameMode.Team : GameMode.FFA,
-      playerTeams: isTeams ? wireStart.config.teamCount : 0,
-      difficulty: mapDifficulty(wireStart.config.difficulty),
-      donateGold: true,
-      donateTroops: true,
-      disableAlliances: false,
-      disabledUnits: [],
-      nations: wireStart.config.nationCount > 0 ? wireStart.config.nationCount : "disabled",
-      bots: wireStart.config.botCount,
-      infiniteGold: false,
-      infiniteTroops: false,
-      instantBuild: false,
-      randomSpawn: false,
-    },
+    config: buildEngineConfig(rules, GameType.Private),
     players: wireStart.players.map((p) => ({
       clientID: p.clientID,
       username: p.username,
@@ -619,23 +828,24 @@ async function startLockstepMatch(
     else handleGameUpdate(gu);
   });
 
-  // Fast-forward catch-up turns on mid-game rejoin
+  // Fast-forward catch-up turns on mid-game rejoin (NO synthetic turn 0!)
   if (initialTurns.length > 0) {
     catchingUp = true;
     for (let i = 0; i < initialTurns.length; i++) {
       if (i === initialTurns.length - 1) catchingUp = false;
-      const t = initialTurns[i];
-      runner.addTurn({
-        turnNumber: t.turnNumber,
-        intents: t.intents as unknown as ClientIntent[],
-      });
-      runner.executeNextTick(1);
+      executeServerTurn(initialTurns[i]);
     }
     catchingUp = false;
-  } else {
-    // Emit initial empty tick so nations render immediately while picking spawn
-    runner.addTurn({ turnNumber: 0, intents: [] });
-    runner.executeNextTick(1);
+  }
+
+  // Drain any turns that arrived while fetchMapFiles / createGameRunner were awaiting
+  lockstepInitializing = false;
+  if (bufferedServerTurns.length > 0) {
+    bufferedServerTurns.sort((a, b) => a.turnNumber - b.turnNumber);
+    for (const t of bufferedServerTurns) {
+      executeServerTurn(t);
+    }
+    bufferedServerTurns = [];
   }
 }
 
@@ -655,12 +865,10 @@ export function translatePlayerIntent(intent: PlayerIntent): WireIntent | null {
     return { type: "attack", clientID: selfClientID, targetID, troops };
   }
   if (intent.type === "cancel_attack") {
-    const targetID =
-      intent.targetSmallID === null || intent.targetSmallID === 0
-        ? runner.game.terraNullius().id()
-        : (smallIDToPlayerID.get(intent.targetSmallID) ?? null);
-    if (!targetID) return null;
-    return { type: "cancel_attack", clientID: selfClientID, attackID: targetID };
+    return { type: "cancel_attack", clientID: selfClientID, attackID: intent.attackID };
+  }
+  if (intent.type === "cancel_boat") {
+    return { type: "cancel_boat", clientID: selfClientID, unitID: intent.unitID };
   }
   if (intent.type === "build_unit") {
     return {
@@ -735,6 +943,13 @@ export function translatePlayerIntent(intent: PlayerIntent): WireIntent | null {
       action: intent.action,
     };
   }
+  if (intent.type === "embargo_all") {
+    return {
+      type: "embargo_all",
+      clientID: selfClientID,
+      action: intent.action,
+    };
+  }
   if (intent.type === "target_player") {
     return { type: "targetPlayer", clientID: selfClientID, target: intent.targetID };
   }
@@ -750,9 +965,46 @@ export function translatePlayerIntent(intent: PlayerIntent): WireIntent | null {
     return {
       type: "quick_chat",
       clientID: selfClientID,
-      recipient: intent.recipientID,
+      recipient: intent.recipientID === "*" ? AllPlayers : intent.recipientID,
       quickChatKey: intent.key,
     };
+  }
+  return null;
+}
+
+function validateLocalAction(intent: PlayerIntent): string | null {
+  if (!runner) return "Match not ready yet.";
+  const selfP = runner.game.players().find((p) => p.clientID() === selfClientID);
+  if (!selfP) return null;
+
+  if (intent.type === "build_unit") {
+    if (disabledBuildables.includes(intent.unit)) {
+      return `${intent.unit} is disabled in this match.`;
+    }
+    const unitType = toEngineUnitType(intent.unit);
+    const cost = Number(runner.game.config().unitInfo(unitType).cost(runner.game, selfP));
+    if (!activeRules.infiniteGold && Number(selfP.gold()) < cost) {
+      return `Need ${Math.round(cost / 1000)}K gold for ${intent.unit}.`;
+    }
+    const isNuke =
+      intent.unit === "AtomBomb" ||
+      intent.unit === "HydrogenBomb" ||
+      intent.unit === "MIRV";
+    if (isNuke) {
+      const silos = selfP.units(UnitType.MissileSilo).filter((u) => u.isActive() && !u.isUnderConstruction());
+      if (silos.length === 0) return "Build a Missile Silo before launching nukes.";
+      if (!silos.some((s) => !s.isInCooldown())) return "All Missile Silos are reloading.";
+    }
+    if (intent.unit === "Port") {
+      if (!runner.game.isLand(intent.tile) || !runner.game.isShore(intent.tile)) {
+        return "Ports must be built on a coastal land tile.";
+      }
+    }
+  }
+  if (intent.type === "boat_attack") {
+    if (!runner.game.isLand(intent.dst)) {
+      return "Transport ships must target a land tile.";
+    }
   }
   return null;
 }
@@ -763,9 +1015,23 @@ function enqueueLocalIntent(intent: PlayerIntent): void {
     paused = !paused;
     return;
   }
+  if (intent.type === "notify_match_ended") return;
+
+  const err = validateLocalAction(intent);
+  if (err) {
+    post({ type: "events", events: [{ kind: "action_failed", reason: err }] });
+    return;
+  }
+
   const translated = translatePlayerIntent(intent);
   if (!translated) return;
   pendingIntents.push(translated as unknown as ClientIntent);
+
+  if (intent.type === "build_unit") {
+    post({ type: "events", events: [{ kind: "build_ok", unit: intent.unit }] });
+  } else if (intent.type === "boat_attack") {
+    post({ type: "events", events: [{ kind: "boat_ok" }] });
+  }
 
   if (intent.type === "spawn" && !selfSpawned && runner.game.inSpawnPhase()) {
     const turnIntents = pendingIntents;
@@ -789,12 +1055,12 @@ ctx.onmessage = (e: MessageEvent<WorkerInbound>) => {
       });
       break;
     case "server_turn":
-      if (runner && mode === "lockstep") {
-        runner.addTurn({
-          turnNumber: msg.turn.turnNumber,
-          intents: msg.turn.intents as unknown as ClientIntent[],
-        });
-        runner.executeNextTick(1);
+      if (mode === "lockstep") {
+        if (lockstepInitializing || !runner) {
+          bufferedServerTurns.push(msg.turn);
+        } else {
+          executeServerTurn(msg.turn);
+        }
       }
       break;
     case "intent":
