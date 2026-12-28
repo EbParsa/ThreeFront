@@ -1,0 +1,80 @@
+# AGENTS.md — ThreeFront
+
+## Purpose
+This file records every explicit instruction from the user, agreed-upon decisions, and the history of changes for **ThreeFront** (a 3D web-based version of OpenFront).
+
+## Ground Rules (User Instructions)
+1. **No unagreed work:** Do not create code, plans, scaffolds, dependencies, or features that the user has not explicitly asked for or agreed to.
+2. **No hallucinating or filling gaps:** Never invent requirements, assumptions, or missing details. Ask before deciding anything not yet agreed upon.
+3. **Interview first (`/grill-me`):** Walk down the design tree one question at a time using the questioning tool, giving a recommended answer for each question, until there is a shared understanding before any plan or implementation work begins.
+4. **Keep `AGENTS.md` updated:** Save every explicit user instruction, confirmed decision, and change history entry in this file.
+5. **Reuse best existing references:** Find and use the best existing open-source references, Earth models, textures, and libraries rather than building everything from scratch (verify licenses and quality before choosing).
+6. **Modular, host-agnostic architecture:** Keep code modular and clean (separate simulation engine, networking/host transport, 3D globe renderer, and UI) so changing the host or multiplayer architecture later won't break other parts.
+
+## Confirmed Project Inputs (Explicitly Provided by User)
+- **Reference Repositories:**
+  - `https://github.com/CloudAI-X/threejs-skills` — Three.js agent skill files (up-to-date Three.js API guidance)
+  - `https://github.com/openfrontio/openfrontio` — OpenFrontIO (browser-based RTS territorial conquest game; TypeScript monorepo with `/src/client`, `/src/server`, `/packages/engine`, `/packages/engine-api`, `/packages/engine-lib`; AGPL v3 code license / CC BY-SA 4.0 assets)
+- **Concept:** 3D web-based version of OpenFront.
+- **Map:** A globe of Earth with natural terrains.
+- **Hosting:** Free tools like Vercel, Netlify, or similar.
+- **Visual Style Preference:** Full realistic globe (confirmed).
+
+## Agreed Decisions
+- **Gameplay & Multiplayer Goal:** Ideal target is OpenFront-like multiplayer if feasible at zero budget ($0). User is open to a simpler option (e.g., single-player vs bots first or lighter multiplayer architecture) if true OpenFront-scale multiplayer cannot be done reliably for free. Exact networking architecture is still undecided.
+- **Visual Style:** Full realistic globe — high-resolution terrain displacement, clouds, ocean reflections, atmosphere scattering, and day/night lighting. Look for and use the best existing Earth model/texture/reference sources rather than building everything from scratch.
+- **Engine Relationship:** Fork/adapt OpenFrontIO's engine (`@openfront/engine`, `@openfront/engine-api`, `@openfront/engine-lib`, `@openfront/zbin`) on an equirectangular Earth grid (faithful to real OpenFront rules, deterministic & replay-ready, **AGPL v3 license**).
+- **v1 Feature Scope:** Core conquest loop first — realistic Earth globe + spawning, border expansion, attacks vs bots, troops/economy, and terrain effects. Defer navies/ports, nukes/SAMs, trains/logistics, buildings, and diplomacy/alliances to later phases.
+- **Hosting & Multiplayer Path:** Cloudflare Pages (free static host) for v1, with planned expansion to Cloudflare Workers / Durable Objects free tier for WebSocket multiplayer rooms later (single $0 platform). Must stay modular so host/architecture can be swapped cleanly (`GameTransport` interface).
+- **Frontend Stack:** Confirmed **TypeScript + Vite + Vanilla Three.js (`three@0.188`)** + minimal HTML/CSS HUD (lightweight, easy-to-make, good-looking sweet spot; matches OpenFrontIO's Vite tooling and `CloudAI-X/threejs-skills`).
+- **Polar Regions & Playable Globe:** Entire Earth including Antarctica playable, realistic like real Earth.
+- **Grid Model (Confirmed):** `@openfront/engine` equirectangular pixel grid (`1024 × 512` default for v1, scriptable to `2048 × 1024`) with surgical horizontal **antimeridian wrap (`wrapX`)** across `±180°` longitude and **deterministic latitude-weighted balancing (`cos(lat)`, floored at `0.05`)** applied to conquest speed, losses, and territory area. Verified against OpenFrontIO's actual `GameMapImpl.ts`, `AttackExecution.ts`, and `EngineConfig.ts`.
+- **Territory Overlay Visuals:** Semi-transparent colored tint + crisp glowing/solid borders rendered directly in GLSL from the zero-copy `R16UI` `tileStateBuffer()` texture, plus toggles for clouds and day/night lighting.
+- **Earth Textures & Atmosphere:** Self-hosted static Solar System Scope 2K base textures (CC BY 4.0) + multi-layer Fresnel atmosphere & day/night shader (`earthThreeJs` / `Earth3D` style), plus live satellite cloud map (`matteason/live-cloud-maps`, CC0 + EUMETSAT/NASA attribution) with automatic fallback to bundled static clouds.
+- **Target Devices & Controls (v1):** Desktop browser first (mouse + keyboard), responsive architecture for future mobile/touch.
+- **`CloudAI-X/threejs-skills`:** Installed locally (9 relevant `SKILL.md` skills into `.agents/skills/`, MIT license, targets `three@0.188`).
+- **UI, Audio & Persistence (v1):** Minimal clean OpenFront-style HUD (troops, gold, attack ratio slider, player/leaderboard, clouds & day/night toggles, subtle credits popover), settings saved in `localStorage`, no audio in v1.
+- **Git Setup:** Initialize local Git repository with `.gitignore` and initial commit after work is verified.
+
+## Verified Reference Options (Research Notes — Not Yet Selected)
+- **Earth Textures & Cloud Data:**
+  - `solarsystemscope.com/textures` — free 2K–8K Earth day map, topography/relief, night city lights, cloud textures.
+  - `github.com/matteason/live-cloud-maps` — free CORS-enabled satellite cloud maps updated every few hours (EUMETSAT).
+- **Three.js Realistic Earth References:**
+  - `github.com/mitchcamza/Earth3D` — custom GLSL day/night transitions + atmospheric glow.
+  - `github.com/ViktorHadz/earthThreeJs` — multi-layer Earth (diffuse, specular, bump, night lights, animated clouds, Fresnel atmosphere).
+  - `github.com/franky-adl/threejs-earth` — bump-mapped terrain, ocean reflections, night lights, atmospheric halo.
+  - `github.com/takram-design-engineering/three-geospatial` — precomputed atmospheric scattering & volumetric clouds.
+  - `github.com/vasturiano/three-globe` / `globe.gl` — Three.js globe plugin with built-in H3 hexed polygon layer.
+- **Spherical Grid / Globe Logic Libraries:**
+  - `h3-js` (Uber H3) — hierarchical spherical hex grid (+12 pentagons) with minimal pole distortion, built-in neighbor queries, TS typings.
+  - `s2-geometry` (Google S2) — cube-sphere quad grid with low distortion for spatial indexing.
+  - `Hexasphere.js` — lightweight geodesic hex+pentagon sphere grid.
+  - Native `@openfront/engine` 2D equirectangular grid + latitude weighting — preserves OpenFront's pixel-smooth borders & full engine determinism.
+
+## Open Questions (Pre-Implementation Checks Only)
+_All pre-implementation checks complete and implementation plan approved on 2026-12-28._
+
+## Change History
+| Date | Summary |
+| :--- | :--- |
+| 2026-12-28 | Created `AGENTS.md` with explicit user instructions, confirmed inputs, empty decisions log, and open questions list. No project code or plan created. |
+| 2026-12-28 | Recorded Q1 answer: user ideally wants OpenFront-like multiplayer at $0 budget, open to less if not feasible. |
+| 2026-12-28 | Recorded Q2 answer: full realistic globe style; added instruction to research and use the best existing Earth model/texture references instead of building from scratch. |
+| 2026-12-28 | Recorded Q3 answer: fork/adapt OpenFrontIO's `@openfront/engine` on an equirectangular Earth grid (AGPL v3). |
+| 2026-12-28 | Recorded Q4 answer: v1 focuses on core conquest loop vs bots; advanced systems deferred to later phases. |
+| 2026-12-28 | Recorded Q5 answer: Cloudflare Pages for v1 + Cloudflare Workers/Durable Objects free tier planned for multiplayer later. |
+| 2026-12-28 | Recorded Q6 answer: prioritize sweet spot of lightweight, easy-to-make, and good-looking result; added rule #6 for modular, host-agnostic architecture. |
+| 2026-12-28 | Recorded Q7 answer: entire Earth including Antarctica playable with realistic balancing; asked to search for existing engine/grid options. |
+| 2026-12-28 | Added verified research notes for Earth textures, Three.js Earth reference repos, and spherical grid libraries (`h3-js`, `s2-geometry`, `Hexasphere.js`). |
+| 2026-12-28 | Recorded Q8 answer: leaning toward `@openfront/engine` equirectangular grid + latitude weighting, to confirm after inspecting OpenFrontIO's grid code. |
+| 2026-12-28 | Recorded Q9 answer: semi-transparent tint + crisp borders + toggles for clouds/day-night lighting. |
+| 2026-12-28 | Recorded Q10 answer: self-hosted static Earth textures + Fresnel/day-night shader + live satellite clouds with automatic static fallback. |
+| 2026-12-28 | Recorded Q11 answer: desktop browser first (mouse + keyboard), responsive architecture for future mobile/touch. |
+| 2026-12-28 | Recorded Q12 answer: install `CloudAI-X/threejs-skills` locally once verified usable and useful. |
+| 2026-12-28 | Verified `CloudAI-X/threejs-skills` (MIT license, targets Three.js `r188`, modular `SKILL.md` skills). |
+| 2026-12-28 | Recorded Q13 answer: minimal OpenFront-style HUD + `localStorage` settings, no audio in v1. Discovery interview complete. |
+| 2026-12-28 | Inspected OpenFrontIO engine source (`GameMapImpl.ts`, `AttackExecution.ts`, `EngineConfig.ts`, `TerrainBytes.ts`, `DeriveTerrain.ts`, `Worker.worker.ts`). Confirmed equirectangular grid + `wrapX` + latitude weights. User approved `implementation_plan.md` and asked to initialize git repo after build. |
+| 2026-12-28 | Implemented ThreeFront v1: vendored `@openfront/engine*` + `zbin` (AGPL-3.0), installed 9 `threejs-*` skills (`three@0.188`), downloaded Solar System Scope 2K Earth textures & converted TIFFs to JPG, built `scripts/build-earth-map.ts` generating `1024×512` `map.bin`/`map4x.bin`/`map16x.bin` (172,239 land tiles, 48,882 Antarctica tiles), patched `GameMapImpl`/`DeriveTerrain` for `wrapX` and `EngineConfig`/`AttackExecution` for deterministic `cos(lat)` weighting (`tickFraction` & troop losses), built host-agnostic `GameTransport` + `LocalTransport` + `engine.worker.ts`, built GLSL3 `EarthGlobe` (`R16UI` territory overlay + Fresnel halo + day/night city lights + live EUMETSAT cloud loader with static fallback), minimal HUD + `localStorage` settings, and 4 Vitest suites (12/12 pass). |
+| 2026-12-28 | Browser verification caught `useDefineForClassFields: true` breaking `NationNukeBehavior` field initializers. Fixed via `useDefineForClassFields: false` across `tsconfig.json`, `tsconfig.base.json`, and `vite.config.ts`. Also balanced sunlit desert exposure, smoothed atmosphere halo falloff, and raised live cloud timeout to 7s. Re-verified 25-tick Node run (0 errors), 12/12 unit tests, production `vite build`, and live browser gameplay (`Clouds · Live`, spawning, expansion, zero console/worker errors). |
+| 2026-12-28 | Initialized local Git repository and created initial commit. Note for v1.1: leaderboard/win % currently reflects OpenFront's raw `numTilesOwned()` tile count (combat speed & troop losses are latitude-weighted). |

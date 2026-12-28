@@ -1,0 +1,209 @@
+{
+  "id": "World",
+  "name": "World",
+  "translation_key": "map.world",
+  "display_name": "Earth (3D Globe)",
+  "categories": [
+    "world"
+  ],
+  "nations": [
+    {
+      "name": "United States",
+      "coordinates": [
+        233,
+        145
+      ]
+    },
+    {
+      "name": "Canada",
+      "coordinates": [
+        210,
+        96
+      ]
+    },
+    {
+      "name": "Mexico",
+      "coordinates": [
+        221,
+        190
+      ]
+    },
+    {
+      "name": "Brazil",
+      "coordinates": [
+        364,
+        284
+      ]
+    },
+    {
+      "name": "Argentina",
+      "coordinates": [
+        327,
+        355
+      ]
+    },
+    {
+      "name": "Colombia",
+      "coordinates": [
+        304,
+        244
+      ]
+    },
+    {
+      "name": "United Kingdom",
+      "coordinates": [
+        506,
+        102
+      ]
+    },
+    {
+      "name": "France",
+      "coordinates": [
+        517,
+        125
+      ]
+    },
+    {
+      "name": "Germany",
+      "coordinates": [
+        540,
+        110
+      ]
+    },
+    {
+      "name": "Spain",
+      "coordinates": [
+        500,
+        142
+      ]
+    },
+    {
+      "name": "Scandinavia",
+      "coordinates": [
+        554,
+        79
+      ]
+    },
+    {
+      "name": "Russia",
+      "coordinates": [
+        688,
+        91
+      ]
+    },
+    {
+      "name": "Siberia",
+      "coordinates": [
+        853,
+        76
+      ]
+    },
+    {
+      "name": "Egypt",
+      "coordinates": [
+        597,
+        182
+      ]
+    },
+    {
+      "name": "Nigeria",
+      "coordinates": [
+        534,
+        230
+      ]
+    },
+    {
+      "name": "South Africa",
+      "coordinates": [
+        580,
+        338
+      ]
+    },
+    {
+      "name": "Ethiopia",
+      "coordinates": [
+        625,
+        230
+      ]
+    },
+    {
+      "name": "Iran",
+      "coordinates": [
+        662,
+        164
+      ]
+    },
+    {
+      "name": "Saudi Arabia",
+      "coordinates": [
+        640,
+        187
+      ]
+    },
+    {
+      "name": "India",
+      "coordinates": [
+        733,
+        193
+      ]
+    },
+    {
+      "name": "China",
+      "coordinates": [
+        810,
+        156
+      ]
+    },
+    {
+      "name": "Japan",
+      "coordinates": [
+        904,
+        153
+      ]
+    },
+    {
+      "name": "Indonesia",
+      "coordinates": [
+        836,
+        261
+      ]
+    },
+    {
+      "name": "Australia",
+      "coordinates": [
+        893,
+        327
+      ]
+    },
+    {
+      "name": "Antarctica West",
+      "coordinates": [
+        327,
+        469
+      ]
+    },
+    {
+      "name": "Antarctica East",
+      "coordinates": [
+        725,
+        466
+      ]
+    }
+  ],
+  "additionalNations": [],
+  "map": {
+    "width": 1024,
+    "height": 512,
+    "num_land_tiles": 172239
+  },
+  "map4x": {
+    "width": 512,
+    "height": 256,
+    "num_land_tiles": 40720
+  },
+  "map16x": {
+    "width": 256,
+    "height": 128,
+    "num_land_tiles": 9232
+  }
+}

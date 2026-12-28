@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "strict": false,
+    "strictNullChecks": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "useDefineForClassFields": false,
+    "paths": {
+      "@openfront/engine/*": ["./packages/engine/src/*"],
+      "@openfront/engine-api/*": ["./packages/engine-api/src/*"],
+      "@openfront/engine-lib/*": ["./packages/engine-lib/src/*"],
+      "@openfront/zbin": ["./packages/zbin/src/index.ts"],
+      "@openfront/zbin/*": ["./packages/zbin/src/*"],
+      "resources/*": ["./resources/*"]
+    }
+  },
+  "include": ["src", "scripts", "tests", "packages"]
+}
