@@ -9,6 +9,7 @@ export interface UserSettings {
   showClouds: boolean;
   showDayNight: boolean;
   liveClouds: boolean;
+  sfxEnabled: boolean;
 }
 
 const STORAGE_KEY = "threefront.settings.v1";
@@ -22,6 +23,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showClouds: true,
   showDayNight: true,
   liveClouds: true,
+  sfxEnabled: true,
 };
 
 export function loadSettings(): UserSettings {
@@ -49,6 +51,7 @@ export function loadSettings(): UserSettings {
       showClouds: typeof parsed.showClouds === "boolean" ? parsed.showClouds : DEFAULT_SETTINGS.showClouds,
       showDayNight: typeof parsed.showDayNight === "boolean" ? parsed.showDayNight : DEFAULT_SETTINGS.showDayNight,
       liveClouds: typeof parsed.liveClouds === "boolean" ? parsed.liveClouds : DEFAULT_SETTINGS.liveClouds,
+      sfxEnabled: typeof parsed.sfxEnabled === "boolean" ? parsed.sfxEnabled : DEFAULT_SETTINGS.sfxEnabled,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

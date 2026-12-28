@@ -1,4 +1,5 @@
 import {
+  AllPlayers,
   Difficulty,
   GameMapSize,
   GameMapType,
@@ -9,24 +10,28 @@ import {
 } from "@openfront/engine-api/game/GameTypes";
 import {
   GameUpdateType,
-  GameUpdateViewData,
-  PlayerUpdate,
+  type GameUpdateViewData,
+  type PlayerUpdate,
 } from "@openfront/engine-api/game/GameUpdates";
-import { MapFiles, MapManifest } from "@openfront/engine-api/game/MapFiles";
-import { GameStartInfo, Intent } from "@openfront/engine-api/Schemas";
-import { createGameRunner, GameRunner } from "@openfront/engine/GameRunner";
-import type {
-  BuildableKind,
-  BuildCosts,
-  DifficultyKey,
-  HudSnapshot,
-  MapReadyInfo,
-  MatchConfig,
-  PlayerIntent,
-  PlayerSummary,
-  TileDeltaUpdate,
-  UnitKind,
-  UnitSummary,
+import type { MapFiles, MapManifest } from "@openfront/engine-api/game/MapFiles";
+import type { GameStartInfo, Intent } from "@openfront/engine-api/Schemas";
+import { createGameRunner, type GameRunner } from "@openfront/engine/GameRunner";
+import type { WireGameStart, WireIntent, WireTurn } from "../shared/protocol";
+import {
+  DEFAULT_BUILD_COSTS,
+  type BuildableKind,
+  type BuildCosts,
+  type DifficultyKey,
+  type GameEvent,
+  type HudSnapshot,
+  type MapReadyInfo,
+  type MatchConfig,
+  type PlayerIntent,
+  type PlayerSummary,
+  type RailUpdate,
+  type TileDeltaUpdate,
+  type UnitKind,
+  type UnitSummary,
 } from "../transport/GameTransport";
 
 // Deterministic distinct palette tuned for readability over realistic Earth textures
@@ -54,8 +59,58 @@ function mapDifficulty(d: DifficultyKey): Difficulty {
   }
 }
 
+const UNIT_KIND_BY_ENGINE: Partial<Record<UnitType, UnitKind>> = {
+  [UnitType.City]: "City",
+  [UnitType.DefensePost]: "DefensePost",
+  [UnitType.Port]: "Port",
+  [UnitType.Factory]: "Factory",
+  [UnitType.Warship]: "Warship",
+  [UnitType.MissileSilo]: "MissileSilo",
+  [UnitType.SAMLauncher]: "SAMLauncher",
+  [UnitType.AtomBomb]: "AtomBomb",
+  [UnitType.HydrogenBomb]: "HydrogenBomb",
+  [UnitType.MIRV]: "MIRV",
+  [UnitType.MIRVWarhead]: "MIRVWarhead",
+  [UnitType.SAMMissile]: "SAMMissile",
+  [UnitType.Shell]: "Shell",
+  [UnitType.TransportShip]: "TransportShip",
+  [UnitType.TradeShip]: "TradeShip",
+  [UnitType.Train]: "Train",
+};
+
+const NUKE_TYPES = new Set<UnitKind>([
+  "AtomBomb",
+  "HydrogenBomb",
+  "MIRV",
+  "MIRVWarhead",
+  "SAMMissile",
+]);
+
+function toEngineUnitType(kind: BuildableKind): UnitType {
+  switch (kind) {
+    case "City": return UnitType.City;
+    case "DefensePost": return UnitType.DefensePost;
+    case "Port": return UnitType.Port;
+    case "Factory": return UnitType.Factory;
+    case "Warship": return UnitType.Warship;
+    case "MissileSilo": return UnitType.MissileSilo;
+    case "SAMLauncher": return UnitType.SAMLauncher;
+    case "AtomBomb": return UnitType.AtomBomb;
+    case "HydrogenBomb": return UnitType.HydrogenBomb;
+    case "MIRV": return UnitType.MIRV;
+  }
+}
+
 export type WorkerInbound =
   | { type: "start"; config: MatchConfig; baseUrl: string }
+  | {
+      type: "start_lockstep";
+      selfClientID: string;
+      gameStart: WireGameStart;
+      initialTurns: WireTurn[];
+      baseUrl: string;
+    }
+  | { type: "server_turn"; turn: WireTurn }
   | { type: "intent"; intent: PlayerIntent }
   | { type: "set_paused"; paused: boolean }
   | { type: "stop" };
@@ -65,31 +120,20 @@ export type WorkerOutbound =
   | { type: "tile_update"; delta: TileDeltaUpdate }
   | { type: "hud_update"; hud: HudSnapshot }
   | { type: "units_update"; units: UnitSummary[] }
+  | { type: "rail_update"; rail: RailUpdate }
+  | { type: "events"; events: GameEvent[] }
   | { type: "error"; message: string };
 
-const VISIBLE_UNIT_TYPES: Partial<Record<UnitType, UnitKind>> = {
-  [UnitType.City]: "City",
-  [UnitType.DefensePost]: "DefensePost",
-  [UnitType.Port]: "Port",
-  [UnitType.TransportShip]: "TransportShip",
-  [UnitType.TradeShip]: "TradeShip",
-};
+type ClientIntent = Intent & { clientID: string };
 
-function toEngineUnitType(kind: BuildableKind): UnitType {
-  switch (kind) {
-    case "City": return UnitType.City;
-    case "DefensePost": return UnitType.DefensePost;
-    case "Port": return UnitType.Port;
-  }
-}
+const TICK_MS = 100;
+const LOCAL_SELF_CLIENT_ID = "local-human";
 
-const TICK_MS = 100; // 10 ticks/sec — native OpenFront simulation cadence
-const SELF_CLIENT_ID = "local-human";
-
+let mode: "local" | "lockstep" = "local";
+let selfClientID = LOCAL_SELF_CLIENT_ID;
 let runner: GameRunner | null = null;
 let tickTimer: number | null = null;
 let paused = false;
-type ClientIntent = Intent & { clientID: string };
 let pendingIntents: ClientIntent[] = [];
 let playerMap = new Map<string, PlayerSummary>();
 let smallIDToPlayerID = new Map<number, string>();
@@ -100,6 +144,8 @@ let winnerInfo: { name: string; isSelf: boolean } | null = null;
 let selfSpawned = false;
 let lastHudPushTick = -1;
 let turnNumber = 0;
+let knownLaunches = new Set<number>();
+let catchingUp = false;
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -116,9 +162,11 @@ function stopLoop(): void {
   pendingIntents = [];
   playerMap.clear();
   smallIDToPlayerID.clear();
+  knownLaunches.clear();
   winnerInfo = null;
   selfSpawned = false;
   paused = false;
+  catchingUp = false;
   lastHudPushTick = -1;
   turnNumber = 0;
 }
@@ -127,7 +175,7 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
   const existing = playerMap.get(pu.id);
   const smallID = pu.smallID ?? existing?.smallID ?? 0;
   const clientID = pu.clientID !== undefined ? pu.clientID : (existing?.clientID ?? null);
-  const isSelf = clientID === SELF_CLIENT_ID;
+  const isSelf = clientID === selfClientID;
   const isHuman =
     pu.playerType !== undefined
       ? pu.playerType === PlayerType.Human
@@ -139,19 +187,27 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
     clientID,
     name: pu.name ?? existing?.name ?? "Nation",
     displayName: pu.displayName ?? existing?.displayName ?? pu.name ?? "Nation",
+    team: pu.team !== undefined ? pu.team : (existing?.team ?? null),
     isHuman,
     isSelf,
     isAlive: pu.isAlive ?? existing?.isAlive ?? true,
+    isTraitor: pu.isTraitor ?? existing?.isTraitor ?? false,
+    isDisconnected: pu.isDisconnected ?? existing?.isDisconnected ?? false,
     hasSpawned: pu.hasSpawned ?? existing?.hasSpawned ?? false,
     color: existing?.color ?? colorForSmallID(smallID, isSelf),
     tilesOwned: pu.tilesOwned ?? existing?.tilesOwned ?? 0,
     areaUnitsOwned: existing?.areaUnitsOwned ?? 0,
     troops: pu.troops ?? existing?.troops ?? 0,
     gold: pu.gold !== undefined ? Number(pu.gold) : (existing?.gold ?? 0),
+    allyIDs: existing?.allyIDs ?? [],
+    embargoedBySelf: existing?.embargoedBySelf ?? false,
     labelX: existing?.labelX ?? null,
     labelY: existing?.labelY ?? null,
   };
 
+  if (pu.alliances) {
+    summary.allyIDs = pu.alliances.map((a) => a.other);
+  }
   if (pu.nameViewData) {
     summary.labelX = (pu.nameViewData.x + 0.5) / mapWidth;
     summary.labelY = (pu.nameViewData.y + 0.5) / mapHeight;
@@ -171,7 +227,6 @@ function applyPlayerUpdate(pu: PlayerUpdate): void {
 
 function handleGameUpdate(gu: GameUpdateViewData): void {
   if (gu.packedTileUpdates && gu.packedTileUpdates.length > 0) {
-    // Copy slice so ownership transfers cleanly without mutating engine internals
     const copy = new Uint32Array(gu.packedTileUpdates);
     post(
       {
@@ -184,16 +239,13 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
 
   const playerUpdates = gu.updates[GameUpdateType.Player];
   if (playerUpdates) {
-    for (const pu of playerUpdates) {
-      applyPlayerUpdate(pu);
-    }
+    for (const pu of playerUpdates) applyPlayerUpdate(pu);
   }
 
   if (gu.packedPlayerUpdates && gu.packedPlayerUpdates.length > 0) {
     const arr = gu.packedPlayerUpdates;
     for (let i = 0; i + 4 < arr.length; i += 5) {
-      const smallID = arr[i];
-      const pid = smallIDToPlayerID.get(smallID);
+      const pid = smallIDToPlayerID.get(arr[i]);
       if (!pid) continue;
       const p = playerMap.get(pid);
       if (!p) continue;
@@ -212,6 +264,63 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
     }
   }
 
+  // Forward railroad construction / destruction events
+  const railAdded = gu.updates[GameUpdateType.RailroadConstructionEvent];
+  const railRemoved = gu.updates[GameUpdateType.RailroadDestructionEvent];
+  if ((railAdded && railAdded.length > 0) || (railRemoved && railRemoved.length > 0)) {
+    const rail: RailUpdate = {
+      added: (railAdded ?? []).map((r) => ({ id: r.id, tiles: r.tiles })),
+      removed: (railRemoved ?? []).map((r) => r.id),
+    };
+    post({ type: "rail_update", rail });
+  }
+
+  // Suppress transient UI/audio events while fast-forwarding rejoin replay
+  const events: GameEvent[] = [];
+  if (!catchingUp) {
+    const selfP = Array.from(playerMap.values()).find((p) => p.isSelf);
+    const reqs = gu.updates[GameUpdateType.AllianceRequest];
+    if (reqs && selfP) {
+      for (const req of reqs) {
+        if (req.recipientID === selfP.smallID) {
+          const fromPID = smallIDToPlayerID.get(req.requestorID);
+          const fromP = fromPID ? playerMap.get(fromPID) : undefined;
+          if (fromP) {
+            events.push({
+              kind: "alliance_request",
+              fromID: fromP.id,
+              fromName: fromP.displayName,
+              fromSmallID: fromP.smallID,
+            });
+          }
+        }
+      }
+    }
+    const broke = gu.updates[GameUpdateType.BrokeAlliance];
+    if (broke && selfP) {
+      for (const b of broke) {
+        if (b.betrayedID === selfP.smallID) {
+          const traitorPID = smallIDToPlayerID.get(b.traitorID);
+          const traitor = traitorPID ? playerMap.get(traitorPID) : undefined;
+          events.push({ kind: "alliance_broken", name: traitor?.displayName ?? "An ally" });
+        }
+      }
+    }
+    const emojis = gu.updates[GameUpdateType.Emoji];
+    if (emojis) {
+      for (const em of emojis) {
+        const pid = smallIDToPlayerID.get(em.emoji.senderID);
+        if (pid) events.push({ kind: "emoji", playerID: pid, emoji: String(em.emoji.message) });
+      }
+    }
+    const chats = gu.updates[GameUpdateType.DisplayChatEvent];
+    if (chats) {
+      for (const c of chats) {
+        events.push({ kind: "quick_chat", fromName: c.key, text: c.key });
+      }
+    }
+  }
+
   const winUpdates = gu.updates[GameUpdateType.Win];
   if (winUpdates && winUpdates.length > 0) {
     const w = winUpdates[0];
@@ -224,24 +333,35 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
     } else if (w.winner) {
       winnerInfo = { name: String(w.winner[1] ?? "Winner"), isSelf: false };
     }
+    if (winnerInfo && !catchingUp) {
+      events.push({ kind: "win", isSelf: winnerInfo.isSelf, name: winnerInfo.name });
+    }
   }
 
-  // Push HUD snapshot every 2 ticks (5 Hz) or immediately on key events
   const important = Boolean(playerUpdates?.length || winUpdates?.length || gu.tick === 0);
-  if (important || gu.tick - lastHudPushTick >= 2) {
+  if (!catchingUp && (important || gu.tick - lastHudPushTick >= 2)) {
     lastHudPushTick = gu.tick;
+    let selfEmbargoes = new Set<string>();
     if (runner) {
-      for (const ep of runner.game.players()) {
+      const epList = runner.game.players();
+      for (const ep of epList) {
         const s = playerMap.get(ep.id());
         if (s) s.areaUnitsOwned = ep.areaUnitsOwned();
+        if (ep.clientID() === selfClientID) {
+          selfEmbargoes = new Set(ep.getEmbargoes().map((t) => t.target.id()));
+        }
       }
+    }
+    for (const s of playerMap.values()) {
+      s.embargoedBySelf = selfEmbargoes.has(s.id);
     }
     const all = Array.from(playerMap.values());
     const selfPlayer = all.find((p) => p.isSelf) ?? null;
     const totalLandAreaUnits = runner
       ? Math.max(1, runner.game.totalWeightedLandUnits() - runner.game.falloutWeightedLandUnits())
       : totalLandTiles * 10000;
-    let buildCosts: BuildCosts = { City: 125_000, DefensePost: 50_000, Port: 125_000 };
+
+    let buildCosts: BuildCosts = { ...DEFAULT_BUILD_COSTS };
     if (runner && selfPlayer) {
       const ep = runner.game.players().find((p) => p.id() === selfPlayer.id);
       if (ep) {
@@ -250,15 +370,24 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
           City: Number(cfg.unitInfo(UnitType.City).cost(runner.game, ep)),
           DefensePost: Number(cfg.unitInfo(UnitType.DefensePost).cost(runner.game, ep)),
           Port: Number(cfg.unitInfo(UnitType.Port).cost(runner.game, ep)),
+          Factory: Number(cfg.unitInfo(UnitType.Factory).cost(runner.game, ep)),
+          Warship: Number(cfg.unitInfo(UnitType.Warship).cost(runner.game, ep)),
+          MissileSilo: Number(cfg.unitInfo(UnitType.MissileSilo).cost(runner.game, ep)),
+          SAMLauncher: Number(cfg.unitInfo(UnitType.SAMLauncher).cost(runner.game, ep)),
+          AtomBomb: Number(cfg.unitInfo(UnitType.AtomBomb).cost(runner.game, ep)),
+          HydrogenBomb: Number(cfg.unitInfo(UnitType.HydrogenBomb).cost(runner.game, ep)),
+          MIRV: Number(cfg.unitInfo(UnitType.MIRV).cost(runner.game, ep)),
         };
       }
     }
+
     post({
       type: "hud_update",
       hud: {
         tick: gu.tick,
         inSpawnPhase: runner ? runner.game.inSpawnPhase() : false,
         paused,
+        isMultiplayer: mode === "lockstep",
         totalLandTiles,
         totalLandAreaUnits,
         buildCosts,
@@ -272,15 +401,17 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
     });
   }
 
-  // Push compact unit snapshot every tick for smooth ship interpolation
-  if (runner) {
+  // Push active unit list every tick (and detect nuke launches for 3D ballistic arcs)
+  if (runner && !catchingUp) {
     const outUnits: UnitSummary[] = [];
+    const aliveLaunchIDs = new Set<number>();
     for (const u of runner.game.units()) {
       if (!u.isActive()) continue;
-      const kind = VISIBLE_UNIT_TYPES[u.type()];
+      const kind = UNIT_KIND_BY_ENGINE[u.type()];
       if (!kind) continue;
       const owner = u.owner();
       const summary = playerMap.get(owner.id());
+      const targetTile = u.targetTile() ?? null;
       outUnits.push({
         id: u.id(),
         type: kind,
@@ -289,12 +420,45 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
         isSelf: summary?.isSelf ?? false,
         tile: u.tile(),
         lastTile: u.lastTile(),
+        targetTile,
         level: u.level(),
         underConstruction: u.isUnderConstruction(),
         troops: u.troops(),
       });
+
+      if (NUKE_TYPES.has(kind) && targetTile !== null) {
+        aliveLaunchIDs.add(u.id());
+        if (!knownLaunches.has(u.id())) {
+          knownLaunches.add(u.id());
+          events.push({
+            kind: "nuke_launch",
+            unitId: u.id(),
+            unitType: kind,
+            fromTile: u.tile(),
+            toTile: targetTile,
+            color: summary?.color ?? "#f97316",
+          });
+        }
+      }
+    }
+    for (const id of knownLaunches) {
+      if (!aliveLaunchIDs.has(id)) {
+        knownLaunches.delete(id);
+      }
     }
     post({ type: "units_update", units: outUnits });
+  }
+
+  if (gu.packedNukeImpacts && gu.packedNukeImpacts.length > 0 && !catchingUp) {
+    events.push({
+      kind: "nuke_impact",
+      tile: gu.packedNukeImpacts[0],
+      unitType: "AtomBomb",
+    });
+  }
+
+  if (events.length > 0) {
+    post({ type: "events", events });
   }
 }
 
@@ -328,41 +492,25 @@ async function fetchMapFiles(baseUrl: string): Promise<MapFiles> {
   };
 }
 
-async function startMatch(config: MatchConfig, baseUrl: string): Promise<void> {
+async function startLocalMatch(config: MatchConfig, baseUrl: string): Promise<void> {
   stopLoop();
+  mode = "local";
+  selfClientID = LOCAL_SELF_CLIENT_ID;
   const mapFiles = await fetchMapFiles(baseUrl);
   mapWidth = mapFiles.manifest.map.width;
   mapHeight = mapFiles.manifest.map.height;
   totalLandTiles = mapFiles.manifest.map.num_land_tiles;
 
-  // Send a copy of terrain bytes to renderer before engine takes ownership
   const terrainCopy = new Uint8Array(mapFiles.mapBin!);
   post(
     {
       type: "map_ready",
-      info: {
-        width: mapWidth,
-        height: mapHeight,
-        numLandTiles: totalLandTiles,
-        terrain: terrainCopy,
-      },
+      info: { width: mapWidth, height: mapHeight, numLandTiles: totalLandTiles, terrain: terrainCopy },
     },
     [terrainCopy.buffer],
   );
 
-  // Phase 2 scope: enable City, DefensePost, Port, TransportShip & TradeShip.
-  // Keep nukes, SAMs, warships, factories, trains & alliances disabled for later phases.
-  const disabledUnits: UnitType[] = [
-    UnitType.Factory,
-    UnitType.MissileSilo,
-    UnitType.SAMLauncher,
-    UnitType.Warship,
-    UnitType.AtomBomb,
-    UnitType.HydrogenBomb,
-    UnitType.MIRV,
-    UnitType.Train,
-  ];
-
+  const isTeams = config.gameMode === "Teams";
   const gameStart: GameStartInfo = {
     gameID: `tf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     lobbyCreatedAt: Date.now(),
@@ -370,12 +518,13 @@ async function startMatch(config: MatchConfig, baseUrl: string): Promise<void> {
       gameMap: GameMapType.World,
       gameMapSize: GameMapSize.Normal,
       gameType: GameType.Singleplayer,
-      gameMode: GameMode.FFA,
+      gameMode: isTeams ? GameMode.Team : GameMode.FFA,
+      playerTeams: isTeams ? (config.teamCount ?? 2) : 0,
       difficulty: mapDifficulty(config.difficulty),
-      donateGold: false,
-      donateTroops: false,
-      disableAlliances: true,
-      disabledUnits,
+      donateGold: true,
+      donateTroops: true,
+      disableAlliances: false,
+      disabledUnits: [], // Phase 3B: full OpenFront gameplay parity!
       nations: config.nationCount > 0 ? config.nationCount : "disabled",
       bots: config.botCount,
       infiniteGold: false,
@@ -385,34 +534,25 @@ async function startMatch(config: MatchConfig, baseUrl: string): Promise<void> {
     },
     players: [
       {
-        clientID: SELF_CLIENT_ID,
+        clientID: selfClientID,
         username: config.username.trim().slice(0, 20) || "Commander",
         clanTag: null,
         isLobbyCreator: true,
+        teamIndex: isTeams ? 0 : undefined,
       },
     ],
   };
 
-  runner = await createGameRunner(
-    gameStart,
-    SELF_CLIENT_ID,
-    mapFiles,
-    (gu) => {
-      if ("errMsg" in gu) {
-        post({ type: "error", message: gu.errMsg });
-      } else {
-        handleGameUpdate(gu);
-      }
-    },
-  );
+  runner = await createGameRunner(gameStart, selfClientID, mapFiles, (gu) => {
+    if ("errMsg" in gu) post({ type: "error", message: gu.errMsg });
+    else handleGameUpdate(gu);
+  });
 
-  // Seed initial tick so map & nations appear immediately while picking spawn
   runner.addTurn({ turnNumber: turnNumber++, intents: [] });
   runner.executeNextTick(1);
 
   tickTimer = self.setInterval(() => {
-    if (!runner || paused) return;
-    if (winnerInfo) return;
+    if (!runner || paused || winnerInfo) return;
     const intents = pendingIntents;
     pendingIntents = [];
     runner.addTurn({ turnNumber: turnNumber++, intents });
@@ -420,29 +560,89 @@ async function startMatch(config: MatchConfig, baseUrl: string): Promise<void> {
   }, TICK_MS);
 }
 
-function enqueueIntent(intent: PlayerIntent): void {
-  if (!runner) return;
-  if (intent.type === "toggle_pause") {
-    paused = !paused;
-    return;
-  }
-  if (intent.type === "spawn") {
-    pendingIntents.push({
-      type: "spawn",
-      clientID: SELF_CLIENT_ID,
-      tile: intent.tile,
-    });
-    // Execute spawn promptly for snappy feel
-    if (!selfSpawned && runner.game.inSpawnPhase()) {
-      const turnIntents = pendingIntents;
-      pendingIntents = [];
+async function startLockstepMatch(
+  clientID: string,
+  wireStart: WireGameStart,
+  initialTurns: WireTurn[],
+  baseUrl: string,
+): Promise<void> {
+  stopLoop();
+  mode = "lockstep";
+  selfClientID = clientID;
+  const mapFiles = await fetchMapFiles(baseUrl);
+  mapWidth = mapFiles.manifest.map.width;
+  mapHeight = mapFiles.manifest.map.height;
+  totalLandTiles = mapFiles.manifest.map.num_land_tiles;
+
+  const terrainCopy = new Uint8Array(mapFiles.mapBin!);
+  post(
+    {
+      type: "map_ready",
+      info: { width: mapWidth, height: mapHeight, numLandTiles: totalLandTiles, terrain: terrainCopy },
+    },
+    [terrainCopy.buffer],
+  );
+
+  const isTeams = wireStart.config.gameMode === "Teams";
+  const gameStart: GameStartInfo = {
+    gameID: wireStart.gameID,
+    lobbyCreatedAt: wireStart.lobbyCreatedAt,
+    config: {
+      gameMap: GameMapType.World,
+      gameMapSize: GameMapSize.Normal,
+      gameType: GameType.Private,
+      gameMode: isTeams ? GameMode.Team : GameMode.FFA,
+      playerTeams: isTeams ? wireStart.config.teamCount : 0,
+      difficulty: mapDifficulty(wireStart.config.difficulty),
+      donateGold: true,
+      donateTroops: true,
+      disableAlliances: false,
+      disabledUnits: [],
+      nations: wireStart.config.nationCount > 0 ? wireStart.config.nationCount : "disabled",
+      bots: wireStart.config.botCount,
+      infiniteGold: false,
+      infiniteTroops: false,
+      instantBuild: false,
+      randomSpawn: false,
+    },
+    players: wireStart.players.map((p) => ({
+      clientID: p.clientID,
+      username: p.username,
+      clanTag: null,
+      isLobbyCreator: p.isLobbyCreator,
+      teamIndex: isTeams ? (p.teamIndex ?? 0) : undefined,
+    })),
+  };
+
+  runner = await createGameRunner(gameStart, selfClientID, mapFiles, (gu) => {
+    if ("errMsg" in gu) post({ type: "error", message: gu.errMsg });
+    else handleGameUpdate(gu);
+  });
+
+  // Fast-forward catch-up turns on mid-game rejoin
+  if (initialTurns.length > 0) {
+    catchingUp = true;
+    for (let i = 0; i < initialTurns.length; i++) {
+      if (i === initialTurns.length - 1) catchingUp = false;
+      const t = initialTurns[i];
       runner.addTurn({
-        turnNumber: turnNumber++,
-        intents: turnIntents,
+        turnNumber: t.turnNumber,
+        intents: t.intents as unknown as ClientIntent[],
       });
       runner.executeNextTick(1);
     }
-    return;
+    catchingUp = false;
+  } else {
+    // Emit initial empty tick so nations render immediately while picking spawn
+    runner.addTurn({ turnNumber: 0, intents: [] });
+    runner.executeNextTick(1);
+  }
+}
+
+export function translatePlayerIntent(intent: PlayerIntent): WireIntent | null {
+  if (!runner) return null;
+  if (intent.type === "spawn") {
+    return { type: "spawn", clientID: selfClientID, tile: intent.tile };
   }
   if (intent.type === "attack") {
     const targetID =
@@ -450,59 +650,128 @@ function enqueueIntent(intent: PlayerIntent): void {
         ? runner.game.terraNullius().id()
         : (smallIDToPlayerID.get(intent.targetSmallID) ?? null);
     const selfPlayer = Array.from(playerMap.values()).find((p) => p.isSelf);
-    if (!selfPlayer) return;
-    if (targetID === selfPlayer.id) return;
+    if (!selfPlayer || targetID === selfPlayer.id) return null;
     const troops = Math.max(1, Math.floor(selfPlayer.troops * Math.max(0.01, Math.min(1, intent.ratio))));
-    pendingIntents.push({
-      type: "attack",
-      clientID: SELF_CLIENT_ID,
-      targetID,
-      troops,
-    });
-    return;
+    return { type: "attack", clientID: selfClientID, targetID, troops };
   }
   if (intent.type === "cancel_attack") {
     const targetID =
       intent.targetSmallID === null || intent.targetSmallID === 0
         ? runner.game.terraNullius().id()
         : (smallIDToPlayerID.get(intent.targetSmallID) ?? null);
-    if (!targetID) return;
-    pendingIntents.push({
-      type: "cancel_attack",
-      clientID: SELF_CLIENT_ID,
-      attackID: targetID,
-    });
-    return;
+    if (!targetID) return null;
+    return { type: "cancel_attack", clientID: selfClientID, attackID: targetID };
   }
   if (intent.type === "build_unit") {
-    pendingIntents.push({
+    return {
       type: "build_unit",
-      clientID: SELF_CLIENT_ID,
+      clientID: selfClientID,
       unit: toEngineUnitType(intent.unit),
       tile: intent.tile,
-    });
-    return;
+    };
   }
   if (intent.type === "upgrade_structure") {
-    pendingIntents.push({
+    return {
       type: "upgrade_structure",
-      clientID: SELF_CLIENT_ID,
+      clientID: selfClientID,
       unit: toEngineUnitType(intent.unit),
       unitId: intent.unitId,
       amount: 1,
-    });
-    return;
+    };
+  }
+  if (intent.type === "delete_unit") {
+    return { type: "delete_unit", clientID: selfClientID, unitId: intent.unitId };
+  }
+  if (intent.type === "move_warship") {
+    return {
+      type: "move_warship",
+      clientID: selfClientID,
+      unitIds: intent.unitIds,
+      tile: intent.tile,
+    };
   }
   if (intent.type === "boat_attack") {
     const selfPlayer = Array.from(playerMap.values()).find((p) => p.isSelf);
-    if (!selfPlayer) return;
+    if (!selfPlayer) return null;
     const troops = Math.max(1, Math.floor(selfPlayer.troops * Math.max(0.01, Math.min(1, intent.ratio))));
-    pendingIntents.push({
-      type: "boat",
-      clientID: SELF_CLIENT_ID,
-      dst: intent.dst,
+    return { type: "boat", clientID: selfClientID, dst: intent.dst, troops };
+  }
+  if (intent.type === "alliance_request") {
+    return { type: "allianceRequest", clientID: selfClientID, recipient: intent.recipientID };
+  }
+  if (intent.type === "alliance_reject") {
+    return { type: "allianceReject", clientID: selfClientID, requestor: intent.requestorID };
+  }
+  if (intent.type === "alliance_extension") {
+    return { type: "allianceExtension", clientID: selfClientID, recipient: intent.recipientID };
+  }
+  if (intent.type === "break_alliance") {
+    return { type: "breakAlliance", clientID: selfClientID, recipient: intent.recipientID };
+  }
+  if (intent.type === "donate_gold") {
+    return {
+      type: "donate_gold",
+      clientID: selfClientID,
+      recipient: intent.recipientID,
+      gold: Math.max(0, Math.floor(intent.amount)),
+    };
+  }
+  if (intent.type === "donate_troops") {
+    const selfPlayer = Array.from(playerMap.values()).find((p) => p.isSelf);
+    if (!selfPlayer) return null;
+    const troops = Math.max(1, Math.floor(selfPlayer.troops * Math.max(0.01, Math.min(1, intent.ratio))));
+    return {
+      type: "donate_troops",
+      clientID: selfClientID,
+      recipient: intent.recipientID,
       troops,
-    });
+    };
+  }
+  if (intent.type === "embargo") {
+    return {
+      type: "embargo",
+      clientID: selfClientID,
+      targetID: intent.targetID,
+      action: intent.action,
+    };
+  }
+  if (intent.type === "target_player") {
+    return { type: "targetPlayer", clientID: selfClientID, target: intent.targetID };
+  }
+  if (intent.type === "emoji") {
+    return {
+      type: "emoji",
+      clientID: selfClientID,
+      recipient: intent.recipientID === "*" ? AllPlayers : intent.recipientID,
+      emoji: intent.emoji,
+    };
+  }
+  if (intent.type === "quick_chat") {
+    return {
+      type: "quick_chat",
+      clientID: selfClientID,
+      recipient: intent.recipientID,
+      quickChatKey: intent.key,
+    };
+  }
+  return null;
+}
+
+function enqueueLocalIntent(intent: PlayerIntent): void {
+  if (!runner) return;
+  if (intent.type === "toggle_pause") {
+    paused = !paused;
+    return;
+  }
+  const translated = translatePlayerIntent(intent);
+  if (!translated) return;
+  pendingIntents.push(translated as unknown as ClientIntent);
+
+  if (intent.type === "spawn" && !selfSpawned && runner.game.inSpawnPhase()) {
+    const turnIntents = pendingIntents;
+    pendingIntents = [];
+    runner.addTurn({ turnNumber: turnNumber++, intents: turnIntents });
+    runner.executeNextTick(1);
   }
 }
 
@@ -510,18 +779,29 @@ ctx.onmessage = (e: MessageEvent<WorkerInbound>) => {
   const msg = e.data;
   switch (msg.type) {
     case "start":
-      void startMatch(msg.config, msg.baseUrl).catch((err) => {
-        post({
-          type: "error",
-          message: err instanceof Error ? err.message : String(err),
-        });
+      void startLocalMatch(msg.config, msg.baseUrl).catch((err) => {
+        post({ type: "error", message: err instanceof Error ? err.message : String(err) });
       });
       break;
+    case "start_lockstep":
+      void startLockstepMatch(msg.selfClientID, msg.gameStart, msg.initialTurns, msg.baseUrl).catch((err) => {
+        post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+      });
+      break;
+    case "server_turn":
+      if (runner && mode === "lockstep") {
+        runner.addTurn({
+          turnNumber: msg.turn.turnNumber,
+          intents: msg.turn.intents as unknown as ClientIntent[],
+        });
+        runner.executeNextTick(1);
+      }
+      break;
     case "intent":
-      enqueueIntent(msg.intent);
+      enqueueLocalIntent(msg.intent);
       break;
     case "set_paused":
-      paused = msg.paused;
+      if (mode === "local") paused = msg.paused;
       break;
     case "stop":
       stopLoop();

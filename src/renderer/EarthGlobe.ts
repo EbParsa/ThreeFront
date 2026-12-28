@@ -34,6 +34,7 @@ uniform int uSelfSmallID;
 uniform int uHoverSmallID;
 uniform vec3 uSunDir;
 uniform float uDayNightEnabled;
+uniform float uTime;
 
 in vec2 vUv;
 in vec3 vWorldPos;
@@ -108,7 +109,9 @@ void main() {
       int(uWrapped * float(uMapSize.x)),
       int((1.0 - vClamped) * float(uMapSize.y))
     );
-    uint owner = ownerAtCoord(coord);
+    uint raw = texelFetch(uTileState, coord, 0).r;
+    uint owner = raw & 0x0FFFu;
+    bool isFallout = (raw & 0x2000u) != 0u;
 
     if (owner > 0u) {
       vec3 rawPal = texelFetch(uPalette, ivec2(int(owner), 0), 0).rgb;
@@ -141,6 +144,13 @@ void main() {
       // Boost ownership clarity slightly at night
       float nightBoost = mix(1.0, 1.18, nightMask);
       color = mix(color, borderCol * nightBoost, clamp(borderAlpha, 0.0, 1.0));
+    }
+
+    // Irradiated nuclear fallout tint directly from bit 13 of R16UI tileState
+    if (isFallout) {
+      float pulse = 0.85 + 0.15 * sin(uTime * 2.2 + vUv.x * 40.0 + vUv.y * 25.0);
+      vec3 falloutCol = mix(vec3(0.18, 0.22, 0.08), vec3(0.58, 0.68, 0.12), pulse);
+      color = mix(color, falloutCol, 0.56);
     }
   }
 
@@ -289,6 +299,7 @@ export class EarthGlobe {
         uHoverSmallID: { value: 0 },
         uSunDir: { value: this.sunDir.clone() },
         uDayNightEnabled: { value: showDayNight ? 1.0 : 0.0 },
+        uTime: { value: 0.0 },
       },
     });
     this.surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
@@ -329,6 +340,7 @@ export class EarthGlobe {
       uniforms: {
         uSunDir: { value: this.sunDir.clone() },
         uDayNightEnabled: { value: showDayNight ? 1.0 : 0.0 },
+        uTime: { value: 0.0 },
       },
     });
     this.atmosMesh = new THREE.Mesh(atmosGeo, atmosMat);
@@ -381,6 +393,7 @@ export class EarthGlobe {
     this.cloudMesh.rotation.y += deltaSec * 0.008;
     this.sunDir.set(Math.cos(sunAngleRad), 0.24, Math.sin(sunAngleRad)).normalize();
     this.surfaceMesh.material.uniforms.uSunDir.value.copy(this.sunDir);
+    this.surfaceMesh.material.uniforms.uTime.value += deltaSec;
     this.cloudMesh.material.uniforms.uSunDir.value.copy(this.sunDir);
     this.atmosMesh.material.uniforms.uSunDir.value.copy(this.sunDir);
   }

@@ -23,9 +23,24 @@ const SVG_ICONS: Record<UnitKind, string> = {
   City: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M2 14V6l4-2v10H2zm5 0V2l4 2v10H7zm5 0V8l2-1v7h-2z"/></svg>`,
   DefensePost: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1L2 3.5v4C2 11.4 4.6 14 8 15c3.4-1 6-3.6 6-7.5v-4L8 1z"/></svg>`,
   Port: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1a2 2 0 100 4 2 2 0 000-4zm-1 5v5.1A4 4 0 014.1 8H2.5a6 6 0 0011 0h-1.6A4 4 0 019 11.1V6H7z"/></svg>`,
+  Factory: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M1 14V7l4 2V7l4 2V5h3V2h2v12H1z"/></svg>`,
+  Warship: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M1 10l2-2h3V5h4v3h3l2 2-3 3H4l-3-3z"/></svg>`,
+  MissileSilo: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1l3 5v6H5V6l3-5zm-5 12h10v2H3v-2z"/></svg>`,
+  SAMLauncher: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M12 2L6 8l2 2 6-6-2-2zM3 10h6v2H3v-2zm-1 3h12v2H2v-2z"/></svg>`,
+  AtomBomb: `<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><circle cx="8" cy="8" r="5"/></svg>`,
+  HydrogenBomb: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><circle cx="8" cy="8" r="6"/></svg>`,
+  MIRV: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1l3 4-3 2-3-2 3-4zm-4 8l3-1-1 5-2-4zm8 0l-2 4-1-5 3 1z"/></svg>`,
+  MIRVWarhead: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>`,
+  SAMMissile: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><path d="M8 2l3 10-3-2-3 2L8 2z"/></svg>`,
+  Shell: `<svg viewBox="0 0 16 16" width="6" height="6" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>`,
   TransportShip: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 2L3 13l5-2.5L13 13L8 2z"/></svg>`,
   TradeShip: `<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path d="M8 2l5 6-5 6-5-6 5-6z"/></svg>`,
+  Train: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><rect x="3" y="4" width="10" height="8" rx="1.5"/></svg>`,
 };
+
+const UPGRADABLE_KINDS = new Set<UnitKind>(["City", "Port", "Factory", "SAMLauncher"]);
+const SHIP_KINDS = new Set<UnitKind>(["TransportShip", "TradeShip", "Warship", "Train"]);
+const AIR_KINDS = new Set<UnitKind>(["AtomBomb", "HydrogenBomb", "MIRV", "MIRVWarhead", "SAMMissile", "Shell"]);
 
 function fmtTroops(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -61,6 +76,33 @@ function makePortGeometry(): THREE.BufferGeometry {
   return mergeGeometries([pier, warehouse, crane], false)!;
 }
 
+function makeFactoryGeometry(): THREE.BufferGeometry {
+  const hall = new THREE.BoxGeometry(0.017, 0.009, 0.012);
+  hall.translate(0, 0.0045, 0);
+  const s1 = new THREE.CylinderGeometry(0.002, 0.0026, 0.02, 6);
+  s1.translate(-0.004, 0.012, 0.002);
+  const s2 = new THREE.CylinderGeometry(0.002, 0.0026, 0.017, 6);
+  s2.translate(0.003, 0.0105, -0.002);
+  return mergeGeometries([hall, s1, s2], false)!;
+}
+
+function makeSiloGeometry(): THREE.BufferGeometry {
+  const pad = new THREE.CylinderGeometry(0.012, 0.014, 0.006, 8);
+  pad.translate(0, 0.003, 0);
+  const cone = new THREE.ConeGeometry(0.0045, 0.018, 6);
+  cone.translate(0, 0.012, 0);
+  return mergeGeometries([pad, cone], false)!;
+}
+
+function makeSamGeometry(): THREE.BufferGeometry {
+  const base = new THREE.BoxGeometry(0.012, 0.007, 0.012);
+  base.translate(0, 0.0035, 0);
+  const rail = new THREE.BoxGeometry(0.004, 0.015, 0.004);
+  rail.rotateZ(0.55);
+  rail.translate(0.002, 0.011, 0);
+  return mergeGeometries([base, rail], false)!;
+}
+
 function makeShipGeometry(lengthScale: number): THREE.BufferGeometry {
   const hull = new THREE.ConeGeometry(0.0055 * lengthScale, 0.022 * lengthScale, 4);
   hull.rotateX(Math.PI * 0.5);
@@ -71,10 +113,14 @@ function makeShipGeometry(lengthScale: number): THREE.BufferGeometry {
   return mergeGeometries([hull, bridge], false)!;
 }
 
+function makeOrbGeometry(r: number): THREE.BufferGeometry {
+  return new THREE.SphereGeometry(r, 6, 5);
+}
+
 /**
- * Hybrid structure & ship renderer:
+ * Full-parity hybrid renderer for all 16 OpenFront unit types:
  *  - Zoomed out (>= 2.65): crisp projected SVG/HTML markers with back-hemisphere occlusion
- *  - Zoomed close (< 2.65): procedural 3D InstancedMesh meshes aligned flush to globe normals
+ *  - Zoomed close (< 2.65): normal-aligned procedural 3D InstancedMesh layers
  */
 export class UnitLayer {
   public readonly group = new THREE.Group();
@@ -88,7 +134,6 @@ export class UnitLayer {
   private tracked = new Map<number, TrackedUnit>();
   private readonly radius = EARTH_RADIUS * 1.003;
 
-  // Scratch math
   private readonly dummy = new THREE.Object3D();
   private readonly tmpNormal = new THREE.Vector3();
   private readonly tmpForward = new THREE.Vector3();
@@ -100,6 +145,7 @@ export class UnitLayer {
   private readonly tmpProj = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
   private readonly goldColor = new THREE.Color(0xfbbf24);
+  private readonly nukeColor = new THREE.Color(0xef4444);
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -111,6 +157,7 @@ export class UnitLayer {
       roughness: number,
       metalness: number,
       emissive = 0x111827,
+      emissiveIntensity = 0.45,
     ): THREE.InstancedMesh => {
       this.geometries.push(geo);
       const mat = new THREE.MeshStandardMaterial({
@@ -118,7 +165,7 @@ export class UnitLayer {
         roughness,
         metalness,
         emissive,
-        emissiveIntensity: 0.45,
+        emissiveIntensity,
         transparent: true,
         opacity: 1,
       });
@@ -135,8 +182,19 @@ export class UnitLayer {
       City: addLayer("City", makeCityGeometry(), 0.45, 0.35),
       DefensePost: addLayer("DefensePost", makeDefenseGeometry(), 0.55, 0.45),
       Port: addLayer("Port", makePortGeometry(), 0.5, 0.3),
+      Factory: addLayer("Factory", makeFactoryGeometry(), 0.55, 0.5),
+      Warship: addLayer("Warship", makeShipGeometry(1.35), 0.35, 0.55, 0x0f172a),
+      MissileSilo: addLayer("MissileSilo", makeSiloGeometry(), 0.4, 0.55, 0x450a0a),
+      SAMLauncher: addLayer("SAMLauncher", makeSamGeometry(), 0.4, 0.55, 0x0c4a6e),
       TransportShip: addLayer("TransportShip", makeShipGeometry(1.05), 0.35, 0.35, 0x1e293b),
       TradeShip: addLayer("TradeShip", makeShipGeometry(0.82), 0.3, 0.55, 0x78350f),
+      Train: addLayer("Train", new THREE.BoxGeometry(0.0045, 0.004, 0.009), 0.45, 0.5),
+      AtomBomb: addLayer("AtomBomb", makeOrbGeometry(0.006), 0.25, 0.2, 0xf97316, 1.1),
+      HydrogenBomb: addLayer("HydrogenBomb", makeOrbGeometry(0.0085), 0.25, 0.2, 0xef4444, 1.3),
+      MIRV: addLayer("MIRV", makeOrbGeometry(0.01), 0.2, 0.3, 0xef4444, 1.4),
+      MIRVWarhead: addLayer("MIRVWarhead", makeOrbGeometry(0.0045), 0.25, 0.2, 0xf97316, 1.2),
+      SAMMissile: addLayer("SAMMissile", makeOrbGeometry(0.0035), 0.25, 0.2, 0x38bdf8, 1.2),
+      Shell: addLayer("Shell", makeOrbGeometry(0.0025), 0.3, 0.2, 0xfbbf24, 1.0),
     };
   }
 
@@ -145,21 +203,22 @@ export class UnitLayer {
     this.mapHeight = height;
   }
 
-  private tileToPos(tile: number, out: THREE.Vector3): THREE.Vector3 {
+  private tileToPos(tile: number, out: THREE.Vector3, alt = 0): THREE.Vector3 {
     const x = tile % this.mapWidth;
     const y = (tile / this.mapWidth) | 0;
     const { u, v } = tileToUv(x, y, this.mapWidth, this.mapHeight);
-    return uvToSpherePoint(u, v, this.radius, out);
+    return uvToSpherePoint(u, v, this.radius + alt, out);
   }
 
   public syncUnits(units: UnitSummary[]): void {
     const seen = new Set<number>();
     for (const u of units) {
       seen.add(u.id);
+      const alt = AIR_KINDS.has(u.type) ? 0.04 : 0;
       const existing = this.tracked.get(u.id);
       if (!existing) {
-        const startPos = this.tileToPos(u.lastTile, new THREE.Vector3());
-        const endPos = this.tileToPos(u.tile, new THREE.Vector3());
+        const startPos = this.tileToPos(u.lastTile, new THREE.Vector3(), alt);
+        const endPos = this.tileToPos(u.tile, new THREE.Vector3(), alt);
         const heading = endPos.clone().sub(startPos);
         if (heading.lengthSq() < 1e-8) heading.set(0, 0, 1);
         else heading.normalize();
@@ -176,7 +235,7 @@ export class UnitLayer {
         existing.data = u;
         if (u.tile !== prevTile) {
           existing.prevPos.copy(existing.currPos);
-          this.tileToPos(u.tile, existing.targetPos);
+          this.tileToPos(u.tile, existing.targetPos, alt);
           const dir = this.tmpForward.copy(existing.targetPos).sub(existing.prevPos);
           if (dir.lengthSq() > 1e-8) {
             existing.heading.copy(dir).normalize();
@@ -194,10 +253,10 @@ export class UnitLayer {
     }
   }
 
-  /**
-   * Finds player's own upgradable City or Port closest to tileRef (wrapped horizontally).
-   */
-  public findOwnedUpgradableNear(tileRef: number, maxDist = 8): { id: number; type: BuildableKind; level: number } | null {
+  public findOwnedUpgradableNear(
+    tileRef: number,
+    maxDist = 8,
+  ): { id: number; type: BuildableKind; level: number } | null {
     const tx = tileRef % this.mapWidth;
     const ty = (tileRef / this.mapWidth) | 0;
     const w = this.mapWidth;
@@ -206,8 +265,7 @@ export class UnitLayer {
 
     for (const entry of this.tracked.values()) {
       const u = entry.data;
-      if (!u.isSelf || (u.type !== "City" && u.type !== "Port")) continue;
-      if (u.underConstruction) continue;
+      if (!u.isSelf || !UPGRADABLE_KINDS.has(u.type) || u.underConstruction) continue;
       const ux = u.tile % w;
       const uy = (u.tile / w) | 0;
       let dx = Math.abs(ux - tx);
@@ -216,10 +274,36 @@ export class UnitLayer {
       const d2 = dx * dx + dy * dy;
       if (d2 <= bestD2) {
         bestD2 = d2;
-        best = { id: u.id, type: u.type, level: u.level };
+        best = { id: u.id, type: u.type as BuildableKind, level: u.level };
       }
     }
     return best;
+  }
+
+  public getOwnedWarshipIDsNear(tileRef: number, maxDist = 28): number[] {
+    const tx = tileRef % this.mapWidth;
+    const ty = (tileRef / this.mapWidth) | 0;
+    const w = this.mapWidth;
+    const ids: number[] = [];
+    for (const entry of this.tracked.values()) {
+      const u = entry.data;
+      if (!u.isSelf || u.type !== "Warship") continue;
+      const ux = u.tile % w;
+      const uy = (u.tile / w) | 0;
+      let dx = Math.abs(ux - tx);
+      if (w - dx < dx) dx = w - dx;
+      const dy = uy - ty;
+      if (dx * dx + dy * dy <= maxDist * maxDist) ids.push(u.id);
+    }
+    return ids;
+  }
+
+  public getAllOwnedWarshipIDs(): number[] {
+    const ids: number[] = [];
+    for (const entry of this.tracked.values()) {
+      if (entry.data.isSelf && entry.data.type === "Warship") ids.push(entry.data.id);
+    }
+    return ids;
   }
 
   public update(
@@ -230,7 +314,6 @@ export class UnitLayer {
     globeRotationY: number,
   ): void {
     const camDist = camera.position.length();
-    // Smooth hybrid blend: 1.0 = full 3D mesh close up, 0.0 = full SVG icon zoomed out
     const meshFactor = THREE.MathUtils.clamp(
       (HYBRID_SWITCH_DIST + HYBRID_FADE_HALF - camDist) / (HYBRID_FADE_HALF * 2),
       0,
@@ -238,31 +321,28 @@ export class UnitLayer {
     );
     const iconFactor = 1 - meshFactor;
 
-    const counts: Record<UnitKind, number> = {
-      City: 0,
-      DefensePost: 0,
-      Port: 0,
-      TransportShip: 0,
-      TradeShip: 0,
-    };
+    const counts = Object.keys(this.meshes).reduce((acc, k) => {
+      acc[k as UnitKind] = 0;
+      return acc;
+    }, {} as Record<UnitKind, number>);
 
     const showMeshes = meshFactor > 0.02;
     const showIcons = iconFactor > 0.05;
     const scaleMult = THREE.MathUtils.clamp(camDist / 2.2, 0.65, 1.35) * (0.4 + 0.6 * meshFactor);
 
     for (const entry of this.tracked.values()) {
-      // Smooth spherical step toward targetPos (shortest great-circle arc across ±180°)
+      const u = entry.data;
+      const targetR = this.radius + (AIR_KINDS.has(u.type) ? 0.04 : 0);
       if (entry.lerpT < 1) {
         entry.lerpT = Math.min(1, entry.lerpT + dt * 9.5);
         entry.currPos
           .copy(entry.prevPos)
           .lerp(entry.targetPos, entry.lerpT)
           .normalize()
-          .multiplyScalar(this.radius);
+          .multiplyScalar(targetR);
       }
 
-      const u = entry.data;
-      const isShip = u.type === "TransportShip" || u.type === "TradeShip";
+      const isShip = SHIP_KINDS.has(u.type);
 
       if (showMeshes) {
         const idx = counts[u.type];
@@ -284,7 +364,7 @@ export class UnitLayer {
             this.dummy.quaternion.setFromUnitVectors(UP, this.tmpNormal);
           }
 
-          const lvlBoost = isShip ? 1 : 1 + Math.min(0.45, (u.level - 1) * 0.12);
+          const lvlBoost = isShip || AIR_KINDS.has(u.type) ? 1 : 1 + Math.min(0.45, (u.level - 1) * 0.12);
           const buildPulse = u.underConstruction ? 0.65 + 0.18 * Math.sin(performance.now() * 0.008) : 1;
           this.dummy.scale.setScalar(scaleMult * lvlBoost * buildPulse);
           this.dummy.updateMatrix();
@@ -293,6 +373,8 @@ export class UnitLayer {
           mesh.setMatrixAt(idx, this.dummy.matrix);
           if (u.type === "TradeShip") {
             mesh.setColorAt(idx, this.goldColor);
+          } else if (u.type === "AtomBomb" || u.type === "HydrogenBomb" || u.type === "MIRV" || u.type === "MIRVWarhead") {
+            mesh.setColorAt(idx, this.nukeColor);
           } else {
             this.tmpColor.set(u.color);
             if (u.underConstruction) this.tmpColor.multiplyScalar(0.65);
@@ -302,8 +384,7 @@ export class UnitLayer {
         }
       }
 
-      // Projected SVG marker (zoomed out or cross-fade)
-      if (!showIcons) {
+      if (!showIcons || u.type === "Shell") {
         if (entry.el) entry.el.style.opacity = "0";
         continue;
       }
@@ -336,14 +417,20 @@ export class UnitLayer {
       if (u.type === "TransportShip") {
         badge.textContent = fmtTroops(u.troops);
         badge.style.display = "inline";
-      } else if ((u.type === "City" || u.type === "Port") && u.level > 1) {
+      } else if (UPGRADABLE_KINDS.has(u.type) && u.level > 1) {
         badge.textContent = String(u.level);
         badge.style.display = "inline";
       } else {
         badge.style.display = "none";
       }
 
-      entry.el.style.setProperty("--unit-color", u.type === "TradeShip" ? "#fbbf24" : u.color);
+      const markerColor =
+        u.type === "TradeShip"
+          ? "#fbbf24"
+          : AIR_KINDS.has(u.type) && u.type !== "SAMMissile"
+            ? "#ef4444"
+            : u.color;
+      entry.el.style.setProperty("--unit-color", markerColor);
       entry.el.classList.toggle("is-building", u.underConstruction);
       entry.el.classList.toggle("is-self", u.isSelf);
 

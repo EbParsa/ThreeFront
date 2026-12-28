@@ -1,19 +1,19 @@
 import type {
+  GameEvent,
   GameTransport,
   HudSnapshot,
   MapReadyInfo,
   MatchConfig,
   PlayerIntent,
+  RailUpdate,
   TileDeltaUpdate,
   UnitSummary,
 } from "./GameTransport";
 import type { WorkerInbound, WorkerOutbound } from "../worker/engine.worker";
 
 /**
- * Host-agnostic local simulation transport for v1 (single-player vs bots).
- * Runs the adapted @openfront/engine inside a dedicated Web Worker using
- * zero-copy transferable buffers. Swapping to Cloudflare Workers / Durable
- * Objects later only requires adding a WsTransport implementing GameTransport.
+ * Host-agnostic local simulation transport (single-player vs bots).
+ * Runs the adapted @openfront/engine inside a dedicated Web Worker.
  */
 export class LocalTransport implements GameTransport {
   private worker: Worker | null = null;
@@ -21,6 +21,8 @@ export class LocalTransport implements GameTransport {
   private tileListeners = new Set<(delta: TileDeltaUpdate) => void>();
   private hudListeners = new Set<(hud: HudSnapshot) => void>();
   private unitsListeners = new Set<(units: UnitSummary[]) => void>();
+  private railListeners = new Set<(rail: RailUpdate) => void>();
+  private eventListeners = new Set<(events: GameEvent[]) => void>();
   private errorListeners = new Set<(message: string) => void>();
 
   private ensureWorker(): Worker {
@@ -43,6 +45,12 @@ export class LocalTransport implements GameTransport {
           break;
         case "units_update":
           for (const cb of this.unitsListeners) cb(msg.units);
+          break;
+        case "rail_update":
+          for (const cb of this.railListeners) cb(msg.rail);
+          break;
+        case "events":
+          for (const cb of this.eventListeners) cb(msg.events);
           break;
         case "error":
           for (const cb of this.errorListeners) cb(msg.message);
@@ -96,6 +104,16 @@ export class LocalTransport implements GameTransport {
     return () => this.unitsListeners.delete(cb);
   }
 
+  onRailUpdate(cb: (rail: RailUpdate) => void): () => void {
+    this.railListeners.add(cb);
+    return () => this.railListeners.delete(cb);
+  }
+
+  onEvents(cb: (events: GameEvent[]) => void): () => void {
+    this.eventListeners.add(cb);
+    return () => this.eventListeners.delete(cb);
+  }
+
   onError(cb: (message: string) => void): () => void {
     this.errorListeners.add(cb);
     return () => this.errorListeners.delete(cb);
@@ -112,6 +130,8 @@ export class LocalTransport implements GameTransport {
     this.tileListeners.clear();
     this.hudListeners.clear();
     this.unitsListeners.clear();
+    this.railListeners.clear();
+    this.eventListeners.clear();
     this.errorListeners.clear();
   }
 }

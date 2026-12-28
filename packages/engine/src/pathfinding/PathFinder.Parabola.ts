@@ -29,7 +29,13 @@ export function getParabolaControlPoints(
 
   const p0 = { x: gameMap.x(from), y: gameMap.y(from) };
   const p3 = { x: gameMap.x(to), y: gameMap.y(to) };
-  const dx = p3.x - p0.x;
+  // THREEFRONT: shortest horizontal wrapped arc across ±180° Pacific seam
+  let dx = p3.x - p0.x;
+  if (gameMap.wrapX()) {
+    const w = gameMap.width();
+    if (dx > w * 0.5) dx -= w;
+    else if (dx < -w * 0.5) dx += w;
+  }
   const dy = p3.y - p0.y;
   const distance = Math.sqrt(dx * dx + dy * dy);
   const maxHeight = distanceBasedHeight
@@ -73,6 +79,13 @@ export class ParabolaUniversalPathFinder implements SteppingPathFinder<TileRef> 
     return new DistanceBasedBezierCurve(p0, p1, p2, p3, increment);
   }
 
+  private wrapCoordX(x: number): number {
+    const w = this.gameMap.width();
+    const ix = Math.floor(x);
+    if (!this.gameMap.wrapX()) return within(ix, 0, w - 1);
+    return ((ix % w) + w) % w;
+  }
+
   findPath(from: TileRef | TileRef[], to: TileRef): TileRef[] | null {
     if (Array.isArray(from)) {
       throw new Error(
@@ -80,9 +93,12 @@ export class ParabolaUniversalPathFinder implements SteppingPathFinder<TileRef> 
       );
     }
     const curve = this.createCurve(from, to);
+    const maxY = this.gameMap.height() - 1;
     return curve
       .getAllPoints()
-      .map((p) => this.gameMap.ref(Math.floor(p.x), Math.floor(p.y)));
+      .map((p) =>
+        this.gameMap.ref(this.wrapCoordX(p.x), within(Math.floor(p.y), 0, maxY)),
+      );
   }
 
   next(from: TileRef, to: TileRef, speed?: number): PathResult<TileRef> {
@@ -96,8 +112,8 @@ export class ParabolaUniversalPathFinder implements SteppingPathFinder<TileRef> 
       return { status: PathStatus.COMPLETE, node: to };
     }
     const tile = this.gameMap.ref(
-      Math.floor(nextPoint.x),
-      Math.floor(nextPoint.y),
+      this.wrapCoordX(nextPoint.x),
+      within(Math.floor(nextPoint.y), 0, this.gameMap.height() - 1),
     );
     return { status: PathStatus.NEXT, node: tile };
   }

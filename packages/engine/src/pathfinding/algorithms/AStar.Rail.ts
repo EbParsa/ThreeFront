@@ -95,7 +95,9 @@ class RailComponents {
         if (tile >= width) visit(tile - width, tileOpen);
         if (tile < numTiles - width) visit(tile + width, tileOpen);
         if (x !== 0) visit(tile - 1, tileOpen);
+        else if (map.wrapX()) visit(tile + width - 1, tileOpen);
         if (x !== width - 1) visit(tile + 1, tileOpen);
+        else if (map.wrapX()) visit(tile - width + 1, tileOpen);
       }
     }
     return labels;
@@ -108,6 +110,7 @@ export class RailAdapter implements AStarAdapter {
   private readonly width: number;
   private readonly height: number;
   private readonly _numNodes: number;
+  private readonly wrapX: boolean;
   private readonly waterPenalty = 5;
   private readonly heuristicWeight = 2;
   private readonly directionChangePenalty = 3;
@@ -117,6 +120,7 @@ export class RailAdapter implements AStarAdapter {
     this.width = gameMap.width();
     this.height = gameMap.height();
     this._numNodes = this.width * this.height;
+    this.wrapX = gameMap.wrapX();
   }
 
   numNodes(): number {
@@ -148,13 +152,13 @@ export class RailAdapter implements AStarAdapter {
       if (this.isTraversable(n, fromShoreline, isImpassable))
         buffer[count++] = n;
     }
-    if (x !== 0) {
-      const n = node - 1;
+    if (x !== 0 || this.wrapX) {
+      const n = x === 0 ? node + this.width - 1 : node - 1;
       if (this.isTraversable(n, fromShoreline, isImpassable))
         buffer[count++] = n;
     }
-    if (x !== this.width - 1) {
-      const n = node + 1;
+    if (x !== this.width - 1 || this.wrapX) {
+      const n = x === this.width - 1 ? node - this.width + 1 : node + 1;
       if (this.isTraversable(n, fromShoreline, isImpassable))
         buffer[count++] = n;
     }
@@ -193,6 +197,8 @@ export class RailAdapter implements AStarAdapter {
     const ny = (node / this.width) | 0;
     const gx = goal % this.width;
     const gy = (goal / this.width) | 0;
-    return this.heuristicWeight * (Math.abs(nx - gx) + Math.abs(ny - gy));
+    let dx = Math.abs(nx - gx);
+    if (this.wrapX && this.width - dx < dx) dx = this.width - dx;
+    return this.heuristicWeight * (dx + Math.abs(ny - gy));
   }
 }

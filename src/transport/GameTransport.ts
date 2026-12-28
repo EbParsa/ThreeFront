@@ -1,3 +1,5 @@
+import type { RoomGameMode } from "../shared/protocol";
+
 export type DifficultyKey = "Easy" | "Medium" | "Hard" | "Impossible";
 
 export interface MatchConfig {
@@ -6,16 +8,58 @@ export interface MatchConfig {
   difficulty: DifficultyKey;
   attackRatio: number; // 0.01 .. 1.0
   nationCount: number;
+  gameMode?: RoomGameMode;
+  teamCount?: 2 | 3 | 4;
 }
 
-export type BuildableKind = "City" | "DefensePost" | "Port";
-export type UnitKind = BuildableKind | "TransportShip" | "TradeShip";
+export type BuildableKind =
+  | "City"
+  | "DefensePost"
+  | "Port"
+  | "Factory"
+  | "Warship"
+  | "MissileSilo"
+  | "SAMLauncher"
+  | "AtomBomb"
+  | "HydrogenBomb"
+  | "MIRV";
 
-export interface BuildCosts {
-  City: number;
-  DefensePost: number;
-  Port: number;
-}
+export type UnitKind =
+  | BuildableKind
+  | "TransportShip"
+  | "TradeShip"
+  | "Train"
+  | "MIRVWarhead"
+  | "SAMMissile"
+  | "Shell";
+
+export type BuildCosts = Record<BuildableKind, number>;
+
+export const ALL_BUILDABLES: readonly BuildableKind[] = [
+  "City",
+  "DefensePost",
+  "Port",
+  "Factory",
+  "Warship",
+  "MissileSilo",
+  "SAMLauncher",
+  "AtomBomb",
+  "HydrogenBomb",
+  "MIRV",
+];
+
+export const DEFAULT_BUILD_COSTS: BuildCosts = {
+  City: 125_000,
+  DefensePost: 50_000,
+  Port: 125_000,
+  Factory: 125_000,
+  Warship: 250_000,
+  MissileSilo: 1_000_000,
+  SAMLauncher: 1_500_000,
+  AtomBomb: 750_000,
+  HydrogenBomb: 5_000_000,
+  MIRV: 25_000_000,
+};
 
 export interface UnitSummary {
   id: number;
@@ -25,10 +69,28 @@ export interface UnitSummary {
   isSelf: boolean;
   tile: number;
   lastTile: number;
+  targetTile: number | null;
   level: number;
   underConstruction: boolean;
   troops: number;
 }
+
+export interface RailUpdate {
+  added: Array<{ id: number; tiles: number[] }>;
+  removed: number[];
+}
+
+export type GameEvent =
+  | { kind: "nuke_launch"; unitId: number; unitType: UnitKind; fromTile: number; toTile: number; color: string }
+  | { kind: "nuke_impact"; tile: number; unitType: UnitKind }
+  | { kind: "sam_intercept"; tile: number }
+  | { kind: "alliance_request"; fromID: string; fromName: string; fromSmallID: number }
+  | { kind: "alliance_broken"; name: string }
+  | { kind: "emoji"; playerID: string; emoji: string }
+  | { kind: "quick_chat"; fromName: string; text: string }
+  | { kind: "win"; isSelf: boolean; name: string }
+  | { kind: "build_ok" }
+  | { kind: "boat_ok" };
 
 export type PlayerIntent =
   | { type: "spawn"; tile: number }
@@ -36,7 +98,19 @@ export type PlayerIntent =
   | { type: "cancel_attack"; targetSmallID: number | null }
   | { type: "build_unit"; unit: BuildableKind; tile: number }
   | { type: "upgrade_structure"; unit: BuildableKind; unitId: number }
+  | { type: "delete_unit"; unitId: number }
+  | { type: "move_warship"; unitIds: number[]; tile: number }
   | { type: "boat_attack"; dst: number; ratio: number }
+  | { type: "alliance_request"; recipientID: string }
+  | { type: "alliance_reject"; requestorID: string }
+  | { type: "alliance_extension"; recipientID: string }
+  | { type: "break_alliance"; recipientID: string }
+  | { type: "donate_gold"; recipientID: string; amount: number }
+  | { type: "donate_troops"; recipientID: string; ratio: number }
+  | { type: "embargo"; targetID: string; action: "start" | "stop" }
+  | { type: "target_player"; targetID: string }
+  | { type: "emoji"; recipientID: string; emoji: string }
+  | { type: "quick_chat"; recipientID: string; key: string }
   | { type: "toggle_pause" };
 
 export interface PlayerSummary {
@@ -45,9 +119,12 @@ export interface PlayerSummary {
   clientID: string | null;
   name: string;
   displayName: string;
+  team: string | null;
   isHuman: boolean;
   isSelf: boolean;
   isAlive: boolean;
+  isTraitor: boolean;
+  isDisconnected: boolean;
   hasSpawned: boolean;
   color: string; // #rrggbb
   tilesOwned: number;
@@ -55,7 +132,8 @@ export interface PlayerSummary {
   areaUnitsOwned: number;
   troops: number;
   gold: number;
-  // Normalized equirectangular label position [0..1, 0..1]
+  allyIDs: string[];
+  embargoedBySelf: boolean;
   labelX: number | null;
   labelY: number | null;
 }
@@ -64,6 +142,7 @@ export interface HudSnapshot {
   tick: number;
   inSpawnPhase: boolean;
   paused: boolean;
+  isMultiplayer: boolean;
   totalLandTiles: number;
   totalLandAreaUnits: number;
   buildCosts: BuildCosts;
@@ -82,7 +161,6 @@ export interface MapReadyInfo {
   width: number;
   height: number;
   numLandTiles: number;
-  /** Raw OpenFront terrain byte array (bit 7 = land, 0..4 = magnitude) */
   terrain: Uint8Array;
 }
 
@@ -94,6 +172,8 @@ export interface GameTransport {
   onTileUpdate(cb: (delta: TileDeltaUpdate) => void): () => void;
   onHudUpdate(cb: (hud: HudSnapshot) => void): () => void;
   onUnitsUpdate(cb: (units: UnitSummary[]) => void): () => void;
+  onRailUpdate(cb: (rail: RailUpdate) => void): () => void;
+  onEvents(cb: (events: GameEvent[]) => void): () => void;
   onError(cb: (message: string) => void): () => void;
   dispose(): void;
 }
