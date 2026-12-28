@@ -15,7 +15,7 @@ const WIDTH = Number(process.argv[2] ?? 1024);
 const HEIGHT = Math.floor(WIDTH / 2);
 
 const EARTH_DIR = path.resolve("public/assets/earth");
-const OUT_DIR = path.resolve("public/assets/maps/earth");
+const OUT_DIR = path.resolve(process.argv[3] ?? "public/assets/maps/earth");
 
 const latLonToTile = (lat: number, lon: number, w: number, h: number): [number, number] => {
   const x = Math.max(0, Math.min(w - 1, Math.floor(((lon + 180) / 360) * w)));
@@ -31,7 +31,8 @@ function findNearestLand(
   y0: number,
 ): [number, number] {
   if ((terrain[y0 * w + x0] & LAND_BIT) !== 0) return [x0, y0];
-  for (let r = 1; r < 60; r++) {
+  const maxR = Math.max(60, Math.round(60 * (w / 1024)));
+  for (let r = 1; r < maxR; r++) {
     for (let dy = -r; dy <= r; dy++) {
       const y = y0 + dy;
       if (y < 0 || y >= h) continue;

@@ -1,9 +1,9 @@
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const MAX_ROOM_PLAYERS = 16;
 export const MAX_INTENTS_PER_SEC = 20;
 export const MAX_LOBBY_MSGS_PER_SEC = 8;
 export const MAX_WS_MSG_BYTES = 4096;
-export const MAX_MAP_TILE_REF = 2_097_152; // supports up to 2048x1024
+export const MAX_MAP_TILE_REF = 8_388_607; // supports up to 4096x2048 (Huge 4K Earth)
 export const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
 export const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{4,48}$/;
 export const REJOIN_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
@@ -12,8 +12,16 @@ export type DifficultyName = "Easy" | "Medium" | "Hard" | "Impossible";
 export type RoomGameMode = "FFA" | "Teams";
 export type RoomStatus = "lobby" | "playing" | "ended";
 export type DoomsdaySpeed = "slow" | "normal" | "fast" | "veryfast";
+export type MapSizePreset = "compact" | "large" | "huge";
+
+export const MAP_SIZE_INFO: Record<MapSizePreset, { label: string; short: string; dir: string; width: number; height: number }> = {
+  compact: { label: "Compact 1K (0.5MB · Mobile)", short: "1K Map", dir: "assets/maps/earth", width: 1024, height: 512 },
+  large: { label: "Large 2K (2MB · Default)", short: "2K Map", dir: "assets/maps/earth-2k", width: 2048, height: 1024 },
+  huge: { label: "Huge 4K (8MB · Desktop)", short: "4K Map", dir: "assets/maps/earth-4k", width: 4096, height: 2048 },
+};
 
 export interface RoomConfig {
+  mapSize: MapSizePreset;
   difficulty: DifficultyName;
   botCount: number;
   nationCount: number;
@@ -41,6 +49,7 @@ export interface RoomConfig {
 }
 
 export const DEFAULT_ROOM_CONFIG: RoomConfig = {
+  mapSize: "large",
   difficulty: "Medium",
   botCount: 20,
   nationCount: 18,
@@ -358,6 +367,9 @@ export function isValidWireIntent(raw: unknown): raw is Omit<WireIntent, "client
 
 export function formatRulesSummary(cfg: RoomConfig): string[] {
   const chips: string[] = [];
+  if (cfg.mapSize === "compact") chips.push("1K Map");
+  else if (cfg.mapSize === "huge") chips.push("4K Map");
+  else chips.push("2K Map");
   if (cfg.infiniteGold) chips.push("∞ Gold");
   if (cfg.infiniteTroops) chips.push("∞ Troops");
   if (cfg.instantBuild) chips.push("Instant Build");
@@ -378,6 +390,11 @@ export function clampRoomConfig(
   base: RoomConfig,
   patch: Partial<RoomConfig>,
 ): RoomConfig {
+  const rawSize = patch.mapSize;
+  const mapSize: MapSizePreset =
+    rawSize === "compact" || rawSize === "large" || rawSize === "huge"
+      ? rawSize
+      : base.mapSize;
   const diff = patch.difficulty;
   const validDiff: DifficultyName =
     diff === "Easy" || diff === "Medium" || diff === "Hard" || diff === "Impossible"
@@ -408,6 +425,7 @@ export function clampRoomConfig(
   const pickBool = (v: unknown, fb: boolean) => (typeof v === "boolean" ? v : fb);
 
   return {
+    mapSize,
     difficulty: validDiff,
     botCount: clampInt(patch.botCount, 0, 100, base.botCount),
     nationCount: clampInt(patch.nationCount, 0, 26, base.nationCount),

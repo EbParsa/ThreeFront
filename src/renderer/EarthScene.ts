@@ -94,7 +94,7 @@ export class EarthScene {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
-    this.controls.minDistance = EARTH_RADIUS * 1.18;
+    this.controls.minDistance = EARTH_RADIUS * 1.07;
     this.controls.maxDistance = EARTH_RADIUS * 5.2;
     this.controls.rotateSpeed = 0.58;
     this.controls.zoomSpeed = 0.85;

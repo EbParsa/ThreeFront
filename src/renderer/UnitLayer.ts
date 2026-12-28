@@ -27,12 +27,12 @@ const SVG_ICONS: Record<UnitKind, string> = {
   Warship: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M1 10l2-2h3V5h4v3h3l2 2-3 3H4l-3-3z"/></svg>`,
   MissileSilo: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1l3 5v6H5V6l3-5zm-5 12h10v2H3v-2z"/></svg>`,
   SAMLauncher: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M12 2L6 8l2 2 6-6-2-2zM3 10h6v2H3v-2zm-1 3h12v2H2v-2z"/></svg>`,
-  AtomBomb: `<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><circle cx="8" cy="8" r="5"/></svg>`,
-  HydrogenBomb: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><circle cx="8" cy="8" r="6"/></svg>`,
-  MIRV: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 1l3 4-3 2-3-2 3-4zm-4 8l3-1-1 5-2-4zm8 0l-2 4-1-5 3 1z"/></svg>`,
-  MIRVWarhead: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>`,
-  SAMMissile: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><path d="M8 2l3 10-3-2-3 2L8 2z"/></svg>`,
-  Shell: `<svg viewBox="0 0 16 16" width="6" height="6" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>`,
+  AtomBomb: `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 1l2.2 3.5V10l2.3 2.5v1.3l-2.8-1.1L8 14.5l-1.7-1.8-2.8 1.1v-1.3L5.8 10V4.5L8 1z"/></svg>`,
+  HydrogenBomb: `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 .5L11 5v5.5l3 2.5v1.5l-3.6-1.2L8 15.5l-2.4-2.2L2 14.5V13l3-2.5V5L8 .5zM6.5 6v3h3V6h-3z"/></svg>`,
+  MIRV: `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 0l2.5 4.5-2.5 1.8L5.5 4.5 8 0zM3.2 5.5l2.2 3.5-1.2 1.8-2.7-1.2 1.7-4.1zm9.6 0l1.7 4.1-2.7 1.2-1.2-1.8 2.2-3.5zM8 7.5l2.4 4.8L8 15.5l-2.4-3.2L8 7.5z"/></svg>`,
+  MIRVWarhead: `<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><path d="M8 1l3 9.5L8 14l-3-3.5L8 1z"/></svg>`,
+  SAMMissile: `<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><path d="M8 1l2 9.5L8 13l-2-2.5L8 1z"/></svg>`,
+  Shell: `<svg viewBox="0 0 16 16" width="7" height="7" fill="currentColor"><path d="M8 3l2 7-2 3-2-3 2-7z"/></svg>`,
   TransportShip: `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 2L3 13l5-2.5L13 13L8 2z"/></svg>`,
   TradeShip: `<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path d="M8 2l5 6-5 6-5-6 5-6z"/></svg>`,
   Train: `<svg viewBox="0 0 16 16" width="8" height="8" fill="currentColor"><rect x="3" y="4" width="10" height="8" rx="1.5"/></svg>`,
@@ -113,8 +113,63 @@ function makeShipGeometry(lengthScale: number): THREE.BufferGeometry {
   return mergeGeometries([hull, bridge], false)!;
 }
 
-function makeOrbGeometry(r: number): THREE.BufferGeometry {
-  return new THREE.SphereGeometry(r, 6, 5);
+/**
+ * Detailed procedural 3D missile/ICBM pointing along +Z (forward flight heading).
+ * Includes fuselage, tapered warhead nose cone, 4 tail fins, and glowing exhaust nozzle.
+ */
+function makeMissileGeometry(scale: number, stages: 1 | 2 | "mirv"): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  // Main cylindrical fuselage along +Z
+  const bodyLen = 0.026 * scale * (stages === 2 ? 1.25 : stages === "mirv" ? 1.15 : 1.0);
+  const bodyRad = 0.0036 * scale * (stages === "mirv" ? 1.35 : stages === 2 ? 1.12 : 1.0);
+  const body = new THREE.CylinderGeometry(bodyRad * 0.92, bodyRad, bodyLen, 10);
+  body.rotateX(Math.PI * 0.5);
+  parts.push(body);
+
+  // Tapered warhead nose cone
+  const noseLen = 0.013 * scale * (stages === "mirv" ? 1.15 : 1.0);
+  const nose = new THREE.ConeGeometry(bodyRad * 0.94, noseLen, 10);
+  nose.rotateX(Math.PI * 0.5);
+  nose.translate(0, 0, bodyLen * 0.5 + noseLen * 0.5);
+  parts.push(nose);
+
+  // Optional upper booster stage collar for H-Bomb & MIRV
+  if (stages === 2 || stages === "mirv") {
+    const collar = new THREE.CylinderGeometry(bodyRad * 1.12, bodyRad * 1.15, bodyLen * 0.22, 10);
+    collar.rotateX(Math.PI * 0.5);
+    collar.translate(0, 0, bodyLen * 0.18);
+    parts.push(collar);
+  }
+
+  // 4 swept delta tail fins
+  const finSpan = bodyRad * 2.45;
+  const finLen = 0.01 * scale;
+  const finThick = Math.max(0.0009, 0.0012 * scale);
+  for (let i = 0; i < 4; i++) {
+    const fin = new THREE.BoxGeometry(finSpan, finThick, finLen);
+    fin.translate(bodyRad * 0.95, 0, -bodyLen * 0.42);
+    fin.rotateZ((i * Math.PI) / 2);
+    parts.push(fin);
+  }
+
+  // Rear exhaust plume cone trailing behind -Z
+  const plumeLen = 0.018 * scale * (stages === 2 ? 1.35 : 1.0);
+  const plume = new THREE.ConeGeometry(bodyRad * 0.72, plumeLen, 8);
+  plume.rotateX(-Math.PI * 0.5);
+  plume.translate(0, 0, -bodyLen * 0.5 - plumeLen * 0.5);
+  parts.push(plume);
+
+  return mergeGeometries(parts, false)!;
+}
+
+function makeReentryGeometry(scale: number): THREE.BufferGeometry {
+  const cone = new THREE.ConeGeometry(0.0034 * scale, 0.014 * scale, 8);
+  cone.rotateX(Math.PI * 0.5);
+  const tail = new THREE.ConeGeometry(0.0024 * scale, 0.012 * scale, 6);
+  tail.rotateX(-Math.PI * 0.5);
+  tail.translate(0, 0, -0.012 * scale);
+  return mergeGeometries([cone, tail], false)!;
 }
 
 /**
@@ -190,12 +245,12 @@ export class UnitLayer {
       TransportShip: addLayer("TransportShip", makeShipGeometry(1.05), 0.35, 0.35, 0x1e293b),
       TradeShip: addLayer("TradeShip", makeShipGeometry(0.82), 0.3, 0.55, 0x78350f),
       Train: addLayer("Train", new THREE.BoxGeometry(0.0045, 0.004, 0.009), 0.45, 0.5),
-      AtomBomb: addLayer("AtomBomb", makeOrbGeometry(0.006), 0.25, 0.2, 0xf97316, 1.1),
-      HydrogenBomb: addLayer("HydrogenBomb", makeOrbGeometry(0.0085), 0.25, 0.2, 0xef4444, 1.3),
-      MIRV: addLayer("MIRV", makeOrbGeometry(0.01), 0.2, 0.3, 0xef4444, 1.4),
-      MIRVWarhead: addLayer("MIRVWarhead", makeOrbGeometry(0.0045), 0.25, 0.2, 0xf97316, 1.2),
-      SAMMissile: addLayer("SAMMissile", makeOrbGeometry(0.0035), 0.25, 0.2, 0x38bdf8, 1.2),
-      Shell: addLayer("Shell", makeOrbGeometry(0.0025), 0.3, 0.2, 0xfbbf24, 1.0),
+      AtomBomb: addLayer("AtomBomb", makeMissileGeometry(1.15, 1), 0.25, 0.45, 0xf97316, 1.35),
+      HydrogenBomb: addLayer("HydrogenBomb", makeMissileGeometry(1.45, 2), 0.22, 0.5, 0xef4444, 1.5),
+      MIRV: addLayer("MIRV", makeMissileGeometry(1.55, "mirv"), 0.2, 0.55, 0xef4444, 1.6),
+      MIRVWarhead: addLayer("MIRVWarhead", makeReentryGeometry(1.15), 0.25, 0.35, 0xf97316, 1.45),
+      SAMMissile: addLayer("SAMMissile", makeMissileGeometry(0.75, 1), 0.25, 0.4, 0x38bdf8, 1.5),
+      Shell: addLayer("Shell", makeReentryGeometry(0.65), 0.3, 0.2, 0xfbbf24, 1.15),
     };
   }
 
@@ -436,7 +491,7 @@ export class UnitLayer {
           this.tmpNormal.copy(entry.currPos).normalize();
           this.dummy.position.copy(entry.currPos);
 
-          if (isShip) {
+          if (isShip || AIR_KINDS.has(u.type)) {
             this.tmpForward.copy(entry.heading).projectOnPlane(this.tmpNormal);
             if (this.tmpForward.lengthSq() < 1e-8) {
               this.tmpForward.set(1, 0, 0).projectOnPlane(this.tmpNormal);

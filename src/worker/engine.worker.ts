@@ -21,6 +21,8 @@ import {
   clampRoomConfig,
   DEFAULT_ROOM_CONFIG,
   formatRulesSummary,
+  MAP_SIZE_INFO,
+  type MapSizePreset,
   type RoomConfig,
   type WireGameStart,
   type WireIntent,
@@ -637,17 +639,18 @@ function handleGameUpdate(gu: GameUpdateViewData): void {
   }
 }
 
-async function fetchMapFiles(baseUrl: string): Promise<MapFiles> {
+async function fetchMapFiles(baseUrl: string, mapSize: MapSizePreset): Promise<MapFiles> {
   const prefix = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+  const dir = MAP_SIZE_INFO[mapSize]?.dir ?? MAP_SIZE_INFO.large.dir;
   const [manifestRes, mapRes, map4xRes, map16xRes] = await Promise.all([
-    fetch(`${prefix}assets/maps/earth/manifest.json`),
-    fetch(`${prefix}assets/maps/earth/map.bin`),
-    fetch(`${prefix}assets/maps/earth/map4x.bin`),
-    fetch(`${prefix}assets/maps/earth/map16x.bin`),
+    fetch(`${prefix}${dir}/manifest.json`),
+    fetch(`${prefix}${dir}/map.bin`),
+    fetch(`${prefix}${dir}/map4x.bin`),
+    fetch(`${prefix}${dir}/map16x.bin`),
   ]);
 
   if (!manifestRes.ok || !mapRes.ok || !map4xRes.ok || !map16xRes.ok) {
-    throw new Error("Failed to load Earth map assets.");
+    throw new Error(`Failed to load Earth map assets (${mapSize}).`);
   }
 
   const manifest = (await manifestRes.json()) as MapManifest;
@@ -723,7 +726,7 @@ async function startLocalMatch(config: MatchConfig, baseUrl: string): Promise<vo
   });
   applyRuleMetadata(rules);
 
-  const mapFiles = await fetchMapFiles(baseUrl);
+  const mapFiles = await fetchMapFiles(baseUrl, rules.mapSize);
   mapWidth = mapFiles.manifest.map.width;
   mapHeight = mapFiles.manifest.map.height;
   totalLandTiles = mapFiles.manifest.map.num_land_tiles;
@@ -796,7 +799,7 @@ async function startLockstepMatch(
   const rules = clampRoomConfig(DEFAULT_ROOM_CONFIG, wireStart.config);
   applyRuleMetadata(rules);
 
-  const mapFiles = await fetchMapFiles(baseUrl);
+  const mapFiles = await fetchMapFiles(baseUrl, rules.mapSize);
   mapWidth = mapFiles.manifest.map.width;
   mapHeight = mapFiles.manifest.map.height;
   totalLandTiles = mapFiles.manifest.map.num_land_tiles;

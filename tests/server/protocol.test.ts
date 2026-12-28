@@ -13,8 +13,8 @@ import {
 } from "../../src/shared/protocol";
 
 describe("Multiplayer protocol & strict validation", () => {
-  it("uses protocol v3", () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+  it("uses protocol v4", () => {
+    expect(PROTOCOL_VERSION).toBe(4);
   });
 
   it("validates room codes strictly", () => {
@@ -27,6 +27,7 @@ describe("Multiplayer protocol & strict validation", () => {
 
   it("clamps room configuration safely including chill & custom rules", () => {
     const c = clampRoomConfig(DEFAULT_ROOM_CONFIG, {
+      mapSize: "huge",
       maxPlayers: 999,
       botCount: 500,
       nationCount: -5,
@@ -47,6 +48,7 @@ describe("Multiplayer protocol & strict validation", () => {
       overtimeEnabled: true,
       overtimeStartMin: 0,
     });
+    expect(c.mapSize).toBe("huge");
     expect(c.maxPlayers).toBe(MAX_ROOM_PLAYERS);
     expect(c.botCount).toBe(100);
     expect(c.nationCount).toBe(0);
@@ -68,6 +70,7 @@ describe("Multiplayer protocol & strict validation", () => {
     expect(c.overtimeStartMin).toBe(1);
 
     const chips = formatRulesSummary(c);
+    expect(chips).toContain("4K Map");
     expect(chips).toContain("∞ Gold");
     expect(chips).toContain("∞ Troops");
     expect(chips).toContain("Instant Build");
@@ -102,6 +105,7 @@ describe("Multiplayer protocol & strict validation", () => {
     expect(isValidWireIntent({ type: "spawn", tile: -1 })).toBe(false);
     expect(isValidWireIntent({ type: "spawn", tile: 1.5 })).toBe(false);
     expect(isValidWireIntent({ type: "spawn", tile: 999_999_999 })).toBe(false);
+    expect(isValidWireIntent({ type: "spawn", tile: 4_000_000 })).toBe(true); // valid on 4K (4096x2048) map
     expect(isValidWireIntent({ type: "build_unit", unit: "DeathStar", tile: 10 })).toBe(false);
     expect(isValidWireIntent({ type: "attack", targetID: "bad id!", troops: 50 })).toBe(false);
     expect(isValidWireIntent({ type: "attack", targetID: null, troops: 0 })).toBe(false);

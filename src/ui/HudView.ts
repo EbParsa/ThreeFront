@@ -1,7 +1,9 @@
 import {
   formatRulesSummary,
+  MAP_SIZE_INFO,
   type DifficultyName,
   type DoomsdaySpeed,
+  type MapSizePreset,
   type RoomConfig,
   type RoomGameMode,
   type RoomStatePayload,
@@ -341,8 +343,15 @@ export class HudView {
                       <option value="Impossible">Impossible</option>
                     </select>
                   </div>
+                  <div class="field full"><label for="tf-mp-mapsize">Map Size</label>
+                    <select id="tf-mp-mapsize">
+                      <option value="compact">${MAP_SIZE_INFO.compact.label}</option>
+                      <option value="large">${MAP_SIZE_INFO.large.label}</option>
+                      <option value="huge">${MAP_SIZE_INFO.huge.label}</option>
+                    </select>
+                  </div>
+                  <div class="field"><label for="tf-mp-nations">Nations</label><input id="tf-mp-nations" type="number" min="0" max="26" value="${rs.config.nationCount}" /></div>
                   <div class="field"><label for="tf-mp-bots">Bots</label><input id="tf-mp-bots" type="number" min="0" max="100" value="${rs.config.botCount}" /></div>
-                  <div class="field full"><label for="tf-mp-nations">Nations</label><input id="tf-mp-nations" type="number" min="0" max="26" value="${rs.config.nationCount}" /></div>
                 </div>
                 ${renderRulesControls(rs.config, "mp", false)}
                 <button id="tf-mp-start" class="btn-primary">START MATCH</button>`
@@ -370,15 +379,18 @@ export class HudView {
         const modeSel = this.startOverlay.querySelector("#tf-mp-mode") as HTMLSelectElement;
         const teamsSel = this.startOverlay.querySelector("#tf-mp-teams") as HTMLSelectElement;
         const diffSel = this.startOverlay.querySelector("#tf-mp-diff") as HTMLSelectElement;
+        const sizeSel = this.startOverlay.querySelector("#tf-mp-mapsize") as HTMLSelectElement;
         const botsInp = this.startOverlay.querySelector("#tf-mp-bots") as HTMLInputElement;
         const nationsInp = this.startOverlay.querySelector("#tf-mp-nations") as HTMLInputElement;
         modeSel.value = rs.config.gameMode;
         teamsSel.value = String(rs.config.teamCount);
         diffSel.value = rs.config.difficulty;
+        sizeSel.value = rs.config.mapSize;
 
         const push = () =>
           this.callbacks.onUpdateRoomConfig({
             ...readRulesControls(this.startOverlay, "mp", rs.config),
+            mapSize: sizeSel.value as MapSizePreset,
             gameMode: modeSel.value as RoomGameMode,
             teamCount: Number(teamsSel.value) as 2 | 3 | 4,
             difficulty: diffSel.value as DifficultyName,
@@ -389,6 +401,7 @@ export class HudView {
         modeSel.addEventListener("change", push);
         teamsSel.addEventListener("change", push);
         diffSel.addEventListener("change", push);
+        sizeSel.addEventListener("change", push);
         botsInp.addEventListener("change", push);
         nationsInp.addEventListener("change", push);
         this.startOverlay.querySelectorAll("[id^='mp-']").forEach((el) => {
@@ -419,6 +432,14 @@ export class HudView {
         ${
           this.startTab === "solo"
             ? `<div class="field-grid">
+                <div class="field full">
+                  <label for="tf-mapsize">Map Size</label>
+                  <select id="tf-mapsize">
+                    <option value="compact">${MAP_SIZE_INFO.compact.label}</option>
+                    <option value="large">${MAP_SIZE_INFO.large.label}</option>
+                    <option value="huge">${MAP_SIZE_INFO.huge.label}</option>
+                  </select>
+                </div>
                 <div class="field">
                   <label for="tf-diff">Difficulty</label>
                   <select id="tf-diff">
@@ -474,8 +495,10 @@ export class HudView {
 
     if (this.startTab === "solo") {
       const diffEl = this.startOverlay.querySelector("#tf-diff") as HTMLSelectElement;
+      const sizeEl = this.startOverlay.querySelector("#tf-mapsize") as HTMLSelectElement;
       const cloudEl = this.startOverlay.querySelector("#tf-live-clouds") as HTMLSelectElement;
       diffEl.value = this.settings.difficulty;
+      sizeEl.value = this.settings.rules.mapSize;
       cloudEl.value = this.settings.liveClouds ? "live" : "static";
       this.startOverlay.querySelector("#tf-play-btn")?.addEventListener("click", () => {
         readName();
@@ -491,6 +514,7 @@ export class HudView {
           rules: {
             ...this.settings.rules,
             ...rulesPatch,
+            mapSize: sizeEl.value as MapSizePreset,
           },
         };
         this.callbacks.onStartSolo({ ...this.settings, rules: { ...this.settings.rules } });
